@@ -28,6 +28,12 @@ def mavlink_receiver(stop, publish, port, system_id):
                                         mav.MAV_AUTOPILOT_ARDUPILOTMEGA: "ArduPilot"}.get(message.autopilot),
                                 armed=bool(message.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED),
                                 system_id=system_id)
+                elif kind == "EXTENDED_SYS_STATE":
+                    last.update(landed_state=message.landed_state, landed_at=monotonic())
+                elif kind == "SYS_STATUS":
+                    voltage = message.voltage_battery
+                    last.update(battery_voltage_v=voltage / 1000 if 0 < voltage < 65535 else None,
+                                battery_at=monotonic())
                 elif kind == "AUTOPILOT_VERSION":
                     version = message.flight_sw_version
                     last["version"] = ".".join(str((version >> shift) & 255) for shift in (24, 16, 8))

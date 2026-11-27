@@ -1,4 +1,179 @@
 We Meet AI 드론 스테이션
+Jetson 후속 통합 운영·검증 기록 · 2026-11-27 (KST)
+
+1. 접속 및 조작
+
+Jetson의 기존 사용자 서비스 we-meet-dashboard.service에서 웹 서버를 실행한다.
+Jetson 브라우저에서는 http://127.0.0.1:8765/ 를 연다. 노트북에서는 Jetson과 같은
+내부망에 접속한 뒤 아래 터널을 열고 노트북 브라우저에서 같은 주소를 연다.
+
+  ssh -N -L 8765:127.0.0.1:8765 we_meet@JETSON_IP
+
+JETSON_IP는 Jetson의 현재 WLAN 주소다. Jetson에서 hostname -I로 확인한다. 노트북의 8765가 사용 중이면 터널의 첫 포트와
+브라우저 주소를 바꾼다. 서비스는 루프백에 바인딩한다. SSH 인증은 기존 계정을 사용한다.
+HTTP 상태 조회는 읽기 전용이며 조작에 같은 출처와 현재 서버 세션을 요구한다.
+대시보드 안의 관찰자 전용 계정 역할은 보류했다.
+
+  systemctl --user status we-meet-dashboard.service
+  systemctl --user stop we-meet-dashboard.service
+  systemctl --user start we-meet-dashboard.service
+
+• 시작 시 Detection이다. 탐지 켜기·끄기로 추론을 전환하고 RGB·탐지·좌우 흑백·깊이
+  탭을 선택한다. Dry Run에서 합성 관측 또는 RGB 탐지 결과를 선택하고 AI 임무를 시작한다.
+  합성 관측의 모의 FC·거리와 RGB 파일 또는 카메라의 실제 추론을 구분해 표시한다.
+• 비행 전에 장착한 1노즐 또는 가로 1×4 프로필을 선택하고 실물 장착 확인을 입력한다.
+  선택과 편집은 주황색 미리보기로 표시된다. X/Y와 4노즐 인접 간격을 입력한 뒤 적용한다.
+  RGB가 열려 있으면 영상 클릭 모드를 선택해 오프셋을 입력할 수 있다. 회색 R은 카메라
+  기준점이며 하늘색 표시는 적용 조준점, 마름모 G는 4노즐 그룹 중앙이다.
+• 저장은 적용된 설정 버전을 디스크에 기록한다. 편집 취소는 적용값을 다시 표시하며
+  초기값 미리보기는 적용하기 전까지 계산에 영향을 주지 않는다. 저장값에는 프로필별
+  오프셋·간격·정렬 설정이 들어간다. 장착 확인, AI 임무, 제어·분사 허가는 세션 상태다.
+• 무장·비행 또는 기존 FC 수신 경로의 정보가 오래된 경우 저장·적용을 서버에서 거절한다.
+  FC 수신기를 구성하지 않은 환경에서 편집하는 프로필은 모의 설정이다.
+• 초깃값은 기준 640×480, 오프셋 0/0, 4노즐 간격 100px다. 4노즐 숫자는 화면과 비교
+  시험을 위한 예시다. 새 FOV나 장착 기구, 거리별 보정은 실측이 필요하다.
+• 비교 시험은 별도 포트와 설정 파일에서 실행할 수 있다.
+
+  cd "$HOME/Desktop/we-meet-project -context"
+  ./run-dashboard --source "/경로/샘플.mp4" --port 8766 --profile-store /tmp/we-meet-test-profile.json
+  ./run-dashboard --compare
+
+• 선택적 Dry Run 관측 기록에는 이미지와 영상 대신 시간·프레임·대상 ID·BBox·형태·버전·
+  좌표·사유가 들어간다. 세션당 파일 세그먼트는 약 2 MB이고 이전 세그먼트 두 개를 유지한다.
+  재생 명령은 웹 서버, 장치 또는 FC 수신기를 시작하지 않으며 각 임무의 기록을 따로 비교한다.
+
+  ./run-dashboard --source "/경로/샘플.mp4" --port 8766 --profile-store /tmp/we-meet-test-profile.json --record-observations /tmp/we-meet-observations.jsonl
+  ./run-dashboard --profile-store /tmp/we-meet-test-profile.json --replay-observations /tmp/we-meet-observations.jsonl
+
+2. 변경 전 기준선과 이전 작업
+
+• 프로젝트는 ~/Desktop/we-meet-project -context 다. 해당 위치의 git status가
+  'not a git repository'로 종료됐다. 프로젝트와 상위에 .git이 없었으며 접근 가능한
+  로컬 .git 검색에서 드론 저장소를 찾지 못했다. 기존 소스, 11월 26일 운영 기록,
+  로컬 Codex 작업 기록 및 systemd 로그로 이전 맥락을 확인했다.
+• 기존 상세 구현안과 다운로드의 노즐 오프셋 선행안은 확인했다.
+  WE-MEET_전장_배선_인수인계_20261127.md 원문은 로컬에서 찾지 못했다. 배선 A안은
+  후속 추천안에 인용된 설계 정보이며 실물과의 일치 여부는 미검증이다.
+• 기존 진입점은 run-dashboard 및 run-inference, 인터프리터는
+  ~/.venvs/we-meet-inference/bin/jetson-python이다. 기존 서비스는 자동 시작,
+  루프백 8765 및 로그 ~/.local/state/we-meet/dashboard.log를 사용한다.
+  적용 전 ~/.config/we-meet/alignment.json은 없었다.
+• Jetson Orin Nano Engineering Reference Developer Kit Super, Jetson Linux R36.5.0,
+  ARM64에서 기존 모델을 재사용했다. 파일명 we-meet cv모델 최종.pt는 SHA256
+  7a127267c96cc2eb0b3f7b752f3f2c6a60bef19677fea36d3d61b3fc8aa465cb 다.
+  YOLO11s 세그멘테이션, OpenCV BGR, Ultralytics imgsz=640, BBox는 원본 좌표다.
+  Torch 2.10.0, torchvision 0.25.0, Ultralytics 8.4.218, DepthAI 2.32.0.0,
+  pymavlink 2.4.50, pyserial 3.5를 설치 변경 없이 사용했다.
+• 이전 대시보드는 합성 정렬, GPU 추론, 센서 수신과 브라우저를 구현했다.
+  변경 전 테스트 16개가 통과했다. 실제 비행 출력 경로나 VIO 추정기는 없었다.
+
+3. 변경 코드와 검증 범위
+
+• payload.py 및 app.py에서 모의 노즐 설정, 서버 버전 충돌 검출, 적용·저장·마이그레이션,
+  장착 확인, 출력 차단 상태를 관리한다. 기존 단일 정렬 JSON은 1노즐의 정렬 설정으로
+  읽고 기존 API 호환 동작을 유지한다.
+• mission.py의 기존 정렬 엔진은 절대 영상 중심에서 서버 active_reference를 빼서
+  오차를 판정한다. 같은 기준점과 버전이 캔버스·허용 영역·로그에 쓰인다. 1노즐 P1,
+  4노즐 G가 기본이다. N1~N4는 개별 오차 비교에 쓰인다. 기준점 변경 시 추적과
+  정렬 표본을 초기화한다. 동일 프레임은 재집계하지 않는다.
+• 제안의 640×480 모의 평면에 원본 RGB 전체를 축별 비례 투영한다. 브라우저는
+  화면의 letterbox 여백을 제외하고 같은 좌표를 투영한다. 기존 추론 전처리의
+  모델 내부 리사이즈는 Ultralytics가 원본 BBox로 되돌린다. 실제 카메라 보정 거리,
+  투영 모델, crop·회전·반전의 별도 보정은 보류했다.
+• 기본 정렬은 진입 ±100/80px, 해제 ±150/130px, 최근 유효 10프레임 중 7개다.
+  연속 유지 방식을 선택하면 기존 유지 설정을 사용한다. 모의 거리 허용 오차
+  ±0.3m 및 프레임 최대 나이 0.45초를 유지했다. RGB 좌표 오차에는 아직 대상 ROI에
+  연결된 실측 거리를 붙일 수 없어 시각 정렬 후보만 표시한다.
+• 형태를 BBox 비율로 가로형·세로형·정방형 근사·미확인으로 표시한다. BBox가
+  잘리거나 너무 작으면 형태가 미확인이다. 세 프레임 안정화 및 클래스·겹침에 따른
+  간단한 추적으로 형태가 조준점을 바꾸는 일을 막는다. 점형 확정에는 거리와
+  실측 기준이 필요하다. 세로형은 4노즐에서 1노즐 작업 검토 후보를 표시한다.
+• runtime.py, camera.py, telemetry.py, diagnostics.py에 읽기 전용 하드웨어 상태와
+  GPU/CPU/RAM/온도/전력 모드, 영상 지연·큐를 추가했다. replay.py는 명령 연결
+  없이 녹화한 관측 좌표를 기존 엔진으로 비교한다. dashboard/web과 기존 테스트를 확장했다.
+• Detection 및 Dry Run에서 실제 명령용 어댑터가 존재하지 않는다. Live 요청은
+  서버가 거절한다. FC 수신은 루프백 UDP 입력만 사용하며 모의 FC·서보·밸브
+  동작을 실제 전송으로 기록하지 않는다. 물리 밸브 상태는 UNKNOWN, 분사 적합성은
+  UNVERIFIED다. 공통 밸브에서 한 노즐만 분사한다는 기능은 제공하지 않는다.
+• Jetson 정지 중 FC PWM 유지가 가능하다는 설계 고장 시나리오를 검토했다.
+  실제 독립 차단과 PWM 상실 보호는 계측 근거가 없어 판단을 보류했다.
+  시스템 권한, 배선, PX4 설정·펌웨어와 서비스 유닛은 변경하지 않았다.
+
+4. 측정 및 실제 장치 확인
+
+• 동일 640×360/10 FPS 영상과 루프백에서 650ms 간격으로 상태와 오버레이를 요청했다.
+  기존/변경 모두 수신 10.0 FPS, 추론 10.0 FPS였다. 7초간 동시 조회 1개와 3개에서
+  각각 JPEG 11/33건, 응답 누락 0건이었다. 기준선 추론 p95 중앙값은 55.5/55.7ms,
+  변경 후 58.4/62.1ms였다. 변경 후 브라우저용 고유 오버레이 송출은 약 1.5/2.2 FPS였다.
+• 3개 조회의 마지막 지표는 호스트 수신→추론 p50/p95/최대 74.7/84.3/88.7ms,
+  호스트 수신→HTTP 144.7/194.2/195.4ms였다. 추론 입력 큐는 한 프레임이며
+  재시작 이후 집계한 덮어쓰기 3개, 카메라·파일 시퀀스 누락 0개였다.
+  HTTP 지표는 Jetson 단일 시계에서 서버 응답까지 측정했다. 노트북 표시 지연은 미측정이다.
+• 같은 3개 조회 시점 CPU 24.0%, GPU 22.2%, RAM 5,342/7,607 MiB, CPU 48.3°C,
+  GPU 50.4°C, 설정 전력 모드 25W를 읽었다. 실제 전력 소비, 장시간 온도·스로틀링,
+  VIO·QGC 동시 처리 부하는 미검증이다. 모델 시험 영상은 런타임 샘플로 검출 정확도는 평가하지 않았다.
+• USB에서 Movidius 03e7:2485가 USB 2 버스로 열거됐다. DepthAI가 권한 부족을
+  보고했고 서비스 계정의 장치 노드는 읽기·쓰기 접근을 충족하지 못했다. 실제
+  RGB/Mono/Depth/IMU, AF/FF, RGB-Depth 정렬 및 동기화·진동은 미검증이다.
+• Linux /dev/ttyTHS1 및 ttyTHS2는 확인했다. 연결 기기, 실제 UART 경로·권한·
+  보레이트 및 PX4 버전·파라미터·QGC 라우팅·TF-Luna·VIO는 미검증이다.
+  팬, 배터리, 전원 변환기, UBEC 및 밸브의 실물 상태는 소프트웨어 지표로 추정하지 않았다.
+• 합성 22프레임에서 엄격 예시 2.0초, 완화 기본 1.0초에 정렬했다. Chrome에서 기록한
+  80개 합성 관측을 오프라인 재생한 결과 엄격 예시 2.031초, 완화 기본 1.016초,
+  적용한 (+40,+80) 프로필 0.914초였다. 정책별 진입 1회 및 해제 0회였다.
+  정답 라벨과 과거 비행 영상이 없어 잘못된 성공률과 실제 효과는 미산정이다.
+
+5. 추천안 시험 ID 추적
+
+ID       결과          구분 및 근거
+B01      PASS          Jetson CUDA 파일 재생·마스크·체크포인트 해시
+B02      PASS          Chrome 탐지 토글, 수신 처리와 독립된 단위·API 시험
+B03      PASS          API Live 거절 및 출력 라우트 부재, 수신 UDP의 무송신 모의 시험
+B04      PASS          임시 저장 파일로 서비스 프로세스 재시작, 보정 복원 및 승인 초기화
+B05      PASS          mock 모드 승인·거절·시간초과
+B06      PASS          mock 조종자 우선·FC 링크 상실 및 자동 재획득 차단
+B07      NOT_VERIFIED  실제 UART·Pixhawk heartbeat 미확인, 테스트 UDP 수신 확인
+B08      NOT_VERIFIED  실제 QGC 연동 미확인
+B09      NOT_VERIFIED  실제 WAN/LAN 분리 시험 미실시, Chrome 오프라인·복귀 및 세션 만료 PASS
+B10      PASS          mock 대상·VIO·거리·FC 유실과 stale 차단
+B11      NOT_VERIFIED  설계 검토 및 분사 금지, 독립 물리 차단·FC PWM 유지 미검증
+B12      PASS          파일 재생 루프백 1/3 동시 조회, 실기체 제어 부하 미검증
+C01–C08  PASS          독립 프로필·장착 확인·좌표·간격, API·단위·Chrome
+C09      N/A           개별 노즐 미세 보정 보류
+C10–C11  PASS          Chrome 적용 전 독립 상태 및 저장, 모바일·전체화면 캔버스 검증
+C12      PASS          기존 RGB 스케일·contain/letterbox, crop·회전·반전 파이프라인 N/A
+C13–C17  PASS          범위·NaN/Inf, 무장·비행 mock, 버전 충돌, 파일 복구·이력 초기화
+C18      PASS          640×360의 입력 중심을 640×480의 G로 투영해 오차 0, 같은 서버 조준점
+C19      PASS          RGB 실측 ROI 거리 미확인, 실제 분사 차단
+A01–A07  PASS          mock 형태 분류, 그룹·개별 기준 오차와 적중·분사 적합성 분리
+A08–A12  PASS          모의 관측 중복·stale·대상 변경·완화 정책·거리 유효성·분사 차단
+A13      NOT_VERIFIED  RGB 선명도·시각 데이터 수집 경로 존재, 실제 진동·블러·동기 로그 없음
+A14      PASS          동일 합성 관측 재생 비교, 실제 비행 로그·정답 라벨 미확보
+A15      PASS          기존 회귀 시험과 GPU 파일 재생·Chrome·사용자 서비스 재시작
+                       실제 OAK/TF-Luna/VIO/QGC 경로는 미검증
+
+6. 실행 확인, 롤백과 현장 인수인계
+
+  cd "$HOME/Desktop/we-meet-project -context/dashboard"
+  PYTHONDONTWRITEBYTECODE=1 "$HOME/.venvs/we-meet-inference/bin/jetson-python" -m unittest discover -s tests -v
+
+롤백 기준 백업은 ~/Documents/we-meet-dashboard-baseline.pw6izC 다.
+롤백 시 서비스를 정지하고 현재 dashboard 디렉터리를 별도 이름으로 보존한 다음
+기준선의 dashboard를 프로젝트 동일 위치에 복사하고 서비스를 시작한다. 기존
+alignment.json은 작업 시작 시 없었다. 새 스키마를 저장했다면 이전 앱을 시작하기
+전 해당 파일을 별도 이름으로 보관하면 이전 실행의 기본값으로 복귀한다.
+
+현장 담당 확인 항목
+• 전장 원문, PM07 상태, Jetson 캐리어 리비전 및 변환기 실측, UBEC·보호장치·전원 계측.
+• Pixhawk/PX4 버전·TELEM2 핀과 신호·라우팅 소유자·파라미터 백업·QGC 동시 상태 및 WAN/LAN 분리.
+• OAK USB 접근 권한과 연결 속도, 실물 모델·AF/FF·IMU, 내부·외부 보정, RGB/Mono/Depth
+  시간 동기와 진동 데이터, VIO 엔진 및 FC 경로, TF-Luna 배선과 실제 측정 지점.
+• 실제 1·4노즐 장착 및 채널·회전축·안전 자세·끝단·피드백, 거리별 분사폭과 주변 영역,
+  작업 거리·안전거리, 밸브 OFF·전원 상실·PWM 유지 중 독립 차단, 수동 펌프 상태.
+• 과거 정렬 실패 사례와 라벨이 있는 실측 로그, 별도 승인된 현장 시험 범위.
+
+────────────────────────────────────────────────────────────────
+We Meet AI 드론 스테이션
 Jetson 운영 및 검증 기록 · 2026-11-26
 
 접속과 실행

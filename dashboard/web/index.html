@@ -36,7 +36,12 @@
         </div>
         <div class="viewport">
           <img id="preview" hidden alt="선택한 입력 영상">
+          <canvas id="video-aim" hidden aria-label="RGB 기준 보정 표시"></canvas>
           <div id="empty" class="placeholder">프레임 대기 중</div>
+        </div>
+        <div class="button-row video-actions">
+          <label><input type="checkbox" id="click-calibration" disabled> 영상 클릭으로 오프셋 입력</label>
+          <button type="button" id="video-fullscreen">영상 전체화면</button>
         </div>
         <div class="frame-meta" id="frame-meta">—</div>
         <ul id="objects" class="objects" aria-label="탐지 결과"></ul>
@@ -57,9 +62,20 @@
 
         <section class="card simulation" aria-labelledby="mission-title">
           <div class="panel-head">
-            <h2 id="mission-title">모의 임무</h2>
-            <span class="badge" data-tone="sim">SIMULATION</span>
+            <h2 id="mission-title">AI 임무</h2>
+            <span id="run-badge" class="badge" data-tone="neutral">Detection</span>
           </div>
+          <label class="fault-label" for="operating-mode">운용 모드</label>
+          <select id="operating-mode" disabled>
+            <option value="DETECTION">Detection</option>
+            <option value="DRY_RUN">Dry Run</option>
+            <option value="LIVE" disabled>Live · 차단</option>
+          </select>
+          <label class="fault-label" for="dry-run-input">Dry Run 입력</label>
+          <select id="dry-run-input" disabled>
+            <option value="SYNTHETIC">합성 관측</option>
+            <option value="RGB">RGB 탐지 결과</option>
+          </select>
           <dl class="facts">
             <dt>상태</dt><dd id="mission">대기</dd>
             <dt>모의 FC 모드</dt><dd id="mode">—</dd>
@@ -74,12 +90,40 @@
           <select id="fault" disabled>
             <option value="">정상</option>
             <option value="MODE_REJECTED">모의 FC 모드 거절</option>
+            <option value="MODE_TIMEOUT">모의 FC 응답 시간 초과</option>
             <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
             <option value="TARGET_STALE">대상 유실</option>
             <option value="RANGE_INVALID">거리값 무효</option>
             <option value="VIO_NOT_READY">VIO 유실</option>
             <option value="FC_LINK_LOST">FC 링크 끊김</option>
           </select>
+        </section>
+        <section class="card" aria-labelledby="payload-title">
+          <div class="panel-head">
+            <h2 id="payload-title">노즐 프로필 및 보정</h2>
+          </div>
+          <form id="calibration">
+            <label for="nozzle-profile">수동 장착 프로필</label>
+            <select id="nozzle-profile" disabled>
+              <option value="single_nozzle">1노즐형</option>
+              <option value="quad_nozzle_linear">4노즐형 · 가로 1×4</option>
+            </select>
+            <label class="checkbox"><input id="mount-confirmed" type="checkbox" disabled> 실물 장착 확인</label>
+            <p class="hint">모의 기준 640 × 480 px · 오른쪽 +X · 아래쪽 +Y</p>
+            <div class="form-row"><label for="offset-x">전체 X 오프셋</label><input id="offset-x" type="number" step="any" required disabled></div>
+            <div class="form-row"><label for="offset-y">전체 Y 오프셋</label><input id="offset-y" type="number" step="any" required disabled></div>
+            <div class="form-row" id="spacing-row" hidden><label for="spacing">인접 간격</label><input id="spacing" type="number" step="any" disabled></div>
+            <p class="hint" id="calibration-version">—</p>
+            <p class="hint" id="aim-preview" aria-live="polite" hidden></p>
+            <div class="button-row">
+              <button class="primary" id="apply-nozzle" type="submit" disabled>적용</button>
+              <button id="save-nozzle" type="button" disabled>저장</button>
+              <button id="reset-nozzle" type="button" disabled>초기값 미리보기</button>
+              <button id="cancel-nozzle" type="button" disabled>편집 취소</button>
+            </div>
+          </form>
+          <p class="hint" id="payload-fit">—</p>
+          <p class="hint" id="payload-reasons">—</p>
         </section>
       </aside>
     </div>
@@ -94,6 +138,7 @@
           <div>
             <canvas id="alignment" width="640" height="480" aria-label="모의 대상 위치, 정렬 진입과 해제 영역"></canvas>
             <p id="alignment-info" class="hint">모의 대상 대기 중</p>
+            <p id="individual" class="hint"></p>
             <p id="comparison" class="hint"></p>
           </div>
           <form id="profile">
@@ -107,7 +152,7 @@
               <option value="continuous_duration">연속 유지</option>
             </select>
             <div class="form-row"><label for="hold">유지 시간 초</label><input id="hold" type="number" min="0.1" max="3" step="0.01" required></div>
-            <button id="save" type="submit" disabled>설정 적용</button>
+            <button id="save" type="submit" disabled>정렬 설정 적용</button>
             <p class="hint" id="version">—</p>
           </form>
         </div>
@@ -122,6 +167,9 @@
         </div>
         <p id="quality" class="hint">—</p>
         <p id="camera" class="hint">—</p>
+        <p id="hardware" class="hint">—</p>
+        <p id="host-metrics" class="hint">—</p>
+        <p id="latency" class="hint">—</p>
         <ul class="events" id="events" aria-label="최근 시스템 이벤트"></ul>
       </section>
     </div>

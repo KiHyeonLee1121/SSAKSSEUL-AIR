@@ -1,0 +1,95 @@
+import json
+from sys import argv
+from time import monotonic, sleep
+from urllib.request import urlopen
+from websocket import create_connection
+
+debug_port = int(argv[1]) if len(argv) > 1 else 9229
+dashboard_port = int(argv[2]) if len(argv) > 2 else 8766
+with urlopen(f"http://127.0.0.1:{debug_port}/json/list") as response:
+    url = f"http://127.0.0.1:{dashboard_port}/"
+    page = next(item for item in json.load(response) if item["type"] == "page" and item["url"] == url)
+socket = create_connection(page["webSocketDebuggerUrl"], suppress_origin=True, timeout=10)
+counter = 0
+issues = []
+def cdp(method, **params):
+    global counter
+    counter += 1
+    socket.send(json.dumps({"id": counter, "method": method, "params": params}))
+    while True:
+        item = json.loads(socket.recv())
+        if item.get("method") == "Runtime.exceptionThrown":
+            issues.append(item["params"])
+        if item.get("id") == counter:
+            assert "error" not in item, item
+            return item.get("result", {})
+def js(expression):
+    value = cdp("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True, userGesture=True)
+    assert "exceptionDetails" not in value, value
+    return value.get("result", {}).get("value")
+def eventually(expression, timeout=10):
+    end = monotonic() + timeout
+    while monotonic() < end:
+        if js(expression):
+            return
+        sleep(.12)
+    raise AssertionError(expression)
+def input_value(id, value, event="input"):
+    js(f"""document.getElementById('{id}').value = {json.dumps(value)};
+           document.getElementById('{id}').dispatchEvent(new Event('{event}', {{bubbles:true}}));""")
+cdp("Runtime.enable")
+cdp("Network.enable")
+cdp("Emulation.setDeviceMetricsOverride", width=1365, height=900, deviceScaleFactor=1, mobile=False)
+eventually("document.querySelector('#connection').textContent === 'Jetson 연결됨' && !document.querySelector('#video-aim').hidden")
+assert js("snapshot.operating_mode === 'DETECTION' && document.querySelector('#mission-on').disabled")
+assert js("snapshot.payload.aim.nozzles.length === 1 && document.querySelector('#spacing-row').hidden")
+input_value("nozzle-profile", "quad_nozzle_linear", "change")
+input_value("offset-x", 40)
+input_value("offset-y", 80)
+input_value("spacing", 100)
+eventually("proposedAim?.nozzles.length === 4 && !document.querySelector('#apply-nozzle').disabled")
+assert js("proposedAim.nozzles.map(p=>p[0]).join(',') === '210,310,410,510' && snapshot.payload.aim.active_reference[0] === 320")
+js("document.querySelector('#cancel-nozzle').click()")
+eventually("document.querySelector('#spacing-row').hidden && !proposedAim")
+input_value("nozzle-profile", "quad_nozzle_linear", "change")
+input_value("offset-x", 40)
+input_value("offset-y", 80)
+input_value("spacing", 100)
+eventually("proposedAim?.nozzles.length === 4 && !document.querySelector('#apply-nozzle').disabled")
+js("document.querySelector('#mount-confirmed').click();")
+eventually("proposedAim?.nozzles.length === 4 && !document.querySelector('#apply-nozzle').disabled")
+js("document.querySelector('#apply-nozzle').click()")
+eventually("snapshot.payload.aim.active_reference.join(',') === '360,320' && snapshot.payload.mount_confirmed && !busy")
+assert js("snapshot.payload.saved === null && snapshot.simulation.alignment.aim.config_version === snapshot.payload.config_version")
+js("document.querySelector('#save-nozzle').click()")
+eventually("snapshot.payload.saved?.selected_profile === 'quad_nozzle_linear' && !busy")
+input_value("operating-mode", "DRY_RUN", "change")
+eventually("snapshot.operating_mode === 'DRY_RUN' && !document.querySelector('#mission-on').disabled")
+js("document.querySelector('#mission-on').click()")
+eventually("snapshot.simulation.alignment.sample && !snapshot.spray.permitted")
+assert js("""const report = snapshot.simulation.alignment;
+             report.target_center.every((v,i) => v === report.aim.active_reference[i] + [report.sample.x,report.sample.y][i]);""")
+assert js("snapshot.simulation.alignment.individual_comparison.length === 4")
+js("document.querySelector('[data-view=overlay]').click()")
+eventually("activeView === 'overlay' && frameGeometry?.mask_count > 0")
+js("document.querySelector('#video-fullscreen').click()")
+eventually("document.fullscreenElement === viewport && !document.querySelector('#video-aim').hidden")
+assert js("snapshot.payload.aim.active_reference.join(',') === '360,320'")
+js("document.exitFullscreen()")
+eventually("!document.fullscreenElement")
+cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)
+eventually("window.innerWidth === 390 && document.querySelector('#video-aim').width > 500")
+assert js("document.documentElement.scrollWidth === 390 && snapshot.payload.aim.active_reference.join(',') === '360,320'")
+cdp("Emulation.setDeviceMetricsOverride", width=1365, height=900, deviceScaleFactor=1, mobile=False)
+cdp("Network.emulateNetworkConditions", offline=True, latency=0, downloadThroughput=0, uploadThroughput=0)
+eventually("outage && document.querySelector('#apply-nozzle').disabled")
+sleep(8.4)
+cdp("Network.emulateNetworkConditions", offline=False, latency=0, downloadThroughput=-1, uploadThroughput=-1)
+eventually("!outage && snapshot.simulation.reason === 'SESSION_EXPIRED'")
+assert js("snapshot.simulation.mode === 'MANUAL' && !snapshot.spray.permitted")
+js("document.querySelector('#detect-off').click()")
+eventually("!snapshot.runtime.detection_enabled && document.querySelector('#preview').hidden")
+js("document.querySelector('#detect-on').click()")
+eventually("snapshot.runtime.detection_enabled && frameGeometry?.mask_count > 0")
+assert not issues, issues
+print("Chrome passed Detection/Dry Run, preview/cancel/apply/save, 1×4, RGB overlays, fullscreen, mobile, offline lease expiry/reconnect, Detection OFF/ON")

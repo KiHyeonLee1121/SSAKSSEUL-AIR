@@ -1,7 +1,9 @@
 """In-memory mission and alignment simulation. It has no hardware transport."""
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import ceil, isfinite
+
+OBSERVATION_MAX_AGE = 0.45
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,7 @@ class Sample:
     target_id: str
     x: float
     y: float
-    distance_error: float
+    distance_error: float | None
 
 
 class Alignment:
@@ -60,11 +62,12 @@ class Alignment:
         self.last_at = None
         self.target = None
         self.sample = None
+        self.decided = None
         self.aligned = False
         self.reason = "NO_OBSERVATION"
 
     def expired(self, now):
-        return self.last_at is not None and now - self.last_at > 0.45
+        return self.last_at is not None and now - self.last_at > OBSERVATION_MAX_AGE
 
     def observe(self, sample, now):
         if self.expired(now):
@@ -74,7 +77,7 @@ class Alignment:
             return self.aligned
         self.last_frame = sample.frame_id
         age = now - sample.captured
-        if not all(map(isfinite, (age, sample.x, sample.y, sample.distance_error))) or not 0 <= age <= 0.45:
+        if not all(map(isfinite, (age, sample.x, sample.y))) or not 0 <= age <= OBSERVATION_MAX_AGE:
             self.reset()
             self.reason = "TARGET_STALE"
             return False
@@ -83,8 +86,9 @@ class Alignment:
             self.target = sample.target_id
         self.last_at = sample.captured
         self.sample = sample
+        self.decided = now
         p = self.profile
-        if abs(sample.distance_error) > 0.3:
+        if sample.distance_error is not None and (not isfinite(sample.distance_error) or abs(sample.distance_error) > 0.3):
             self.history.clear()
             self.since = None
             self.aligned = False
@@ -117,6 +121,8 @@ class Alignment:
             "sample_count": len(self.history),
             "profile_version": self.profile.version,
             "sample": asdict(self.sample) if self.sample is not None else None,
+            "host_to_decision_ms": round((self.decided - self.sample.captured) * 1000, 1)
+            if self.sample is not None else None,
         }
 
 
@@ -132,34 +138,46 @@ def fixture(index, now):
     return Sample(index + 1, now, "simulated-01", x, y, 0.1)
 
 
-def compare():
+def compare(samples=None, profile=None, reference=(320, 240)):
+    fixture_input = samples is None
+    if fixture_input:
+        samples = [(i / 10, fixture(i, i / 10)) for i in range(len(OFFSETS))]
+        samples = [(elapsed, replace(sample, x=sample.x + 320, y=sample.y + 240))
+                   for elapsed, sample in samples]
     comparison = {}
     profiles = {
         "strict_example": Profile(enter_x=30, enter_y=25, exit_x=45, exit_y=40,
                                   method="continuous_duration", hold_sec=0.5),
         "relaxed_proposal": Profile(),
+        "active_policy": profile or Profile(),
     }
     for name, profile in profiles.items():
         evaluation = Alignment(profile)
         first_ready = None
-        changes = 0
+        entries = exits = valid_frames = 0
         previous = False
-        for index in range(len(OFFSETS)):
-            time = index / 10
-            aligned = evaluation.observe(fixture(index, time), time)
-            if aligned != previous:
-                changes += 1
+        aim = reference if name == "active_policy" else (320, 240)
+        for elapsed, sample in samples:
+            previous_frame = evaluation.last_frame
+            aligned = evaluation.observe(replace(sample, x=sample.x - aim[0], y=sample.y - aim[1]), elapsed)
+            if evaluation.last_frame != previous_frame and evaluation.sample is not None:
+                valid_frames += 1
+            entries += int(aligned and not previous)
+            exits += int(previous and not aligned)
             if aligned and first_ready is None:
-                first_ready = time
+                first_ready = round(elapsed, 3)
             previous = aligned
-        comparison[name] = {"first_aligned_sec": first_ready, "transitions": changes}
-    return {"source": "synthetic_fixture", "samples": len(OFFSETS), "results": comparison}
+        comparison[name] = {"first_aligned_sec": first_ready, "transitions": entries + exits,
+                            "entries": entries, "exits": exits, "valid_frames": valid_frames}
+    return {"source": "synthetic_fixture" if fixture_input else "recorded_observations",
+            "samples": len(samples), "results": comparison}
 
 
 class Mission:
     lease_sec = 8.0
 
-    def __init__(self, profile=None):
+    def __init__(self, profile=None, observer=None):
+        self.observer = observer
         self.profile = profile or Profile()
         self.alignment = Alignment(self.profile)
         self.state = "STANDBY"
@@ -205,10 +223,13 @@ class Mission:
             return
         if now >= self.lease_until:
             self.release(now, "SESSION_EXPIRED", fault=True)
-        elif self.fault and self.fault != "MODE_REJECTED":
+        elif self.fault and self.fault not in ("MODE_REJECTED", "MODE_TIMEOUT"):
             self.release(now, self.fault, fault=True)
         elif self.state == "REQUESTED":
             self.transition("MODE_PENDING", "WAITING_FOR_SIMULATED_MODE", now)
+        elif self.state == "MODE_PENDING" and self.fault == "MODE_TIMEOUT":
+            if now - self.phase_at >= 2:
+                self.release(now, "MODE_TIMEOUT", fault=True)
         elif self.state == "MODE_PENDING" and now - self.phase_at >= 0.65:
             if self.fault == "MODE_REJECTED":
                 self.release(now, "MODE_REJECTED", fault=True)
@@ -219,7 +240,13 @@ class Mission:
             self.sample_at = now
             self.transition("TRACK_ALIGN", "SIMULATED_MODE_CONFIRMED", now)
         elif self.state in ("TRACK_ALIGN", "ALIGNMENT_READY") and now >= self.sample_at:
-            aligned = self.alignment.observe(fixture(self.sample_index, now), now)
+            sample = self.observer(self.sample_index, now) if self.observer else fixture(self.sample_index, now)
+            if sample is not None:
+                self.alignment.observe(sample, now)
+            elif self.alignment.expired(now):
+                self.alignment.reset()
+                self.alignment.reason = "TARGET_STALE"
+            aligned = self.alignment.aligned
             self.sample_index += 1
             self.sample_at = now + 0.1
             state = "ALIGNMENT_READY" if aligned else "TRACK_ALIGN"

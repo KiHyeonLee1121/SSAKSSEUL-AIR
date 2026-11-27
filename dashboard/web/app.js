@@ -26,6 +26,16 @@ const names = {
   MISSION_ACTIVE: "모의 임무를 해제한 뒤 설정을 변경할 수 있습니다",
   MISSION_ALREADY_REQUESTED: "모의 임무가 이미 요청됐습니다",
   DETECTION_DISABLED: "AI 탐지를 켠 뒤 모의 임무를 시작하세요",
+  MODE_TIMEOUT: "모의 FC 응답 시간 초과", MODE_CHANGED: "운용 모드 변경",
+  DRY_RUN_REQUIRED: "Dry Run을 선택하세요", FLIGHT_CONFIG_LOCKED: "무장·비행 또는 FC 상태 불명으로 설정 잠김",
+  LIVE_OUTPUT_DISABLED: "Live 출력 비활성", DRY_RUN_OUTPUT_BLOCKED: "Dry Run에서 출력 차단",
+  AIM_OUT_OF_FRAME: "조준점이 유효 영상 범위를 벗어났습니다",
+  OFFSET_INVALID: "X/Y 오프셋을 확인하세요", SPACING_INVALID: "인접 간격은 양수여야 합니다",
+  CONFIG_STORE_UNAVAILABLE: "저장 경로를 지정해 실행하세요",
+  CALIBRATION_NOT_VERIFIED: "보정 실측 미완료", PROFILE_NOT_CONFIRMED: "장착 확인 대기",
+  PAYLOAD_FIT_UNVERIFIED: "분사 적합성 미검증", COMMON_VALVE_NO_INDIVIDUAL_CONTROL: "공통 밸브",
+  TARGET_SHAPE_UNCERTAIN: "형태 추정 대기",
+  HORIZONTAL: "가로형", VERTICAL: "세로형", COMPACT: "정방형에 가까움", UNKNOWN: "미확인",
   CONFIG_SAVE_FAILED: "설정을 파일에 저장할 수 없습니다",
   SIMULATION_PROFILE_LOAD_ERROR: "저장된 모의 설정을 읽을 수 없음",
   SIMULATION_PROFILE_WRITE_ERROR: "모의 설정을 저장할 수 없음",
@@ -48,6 +58,16 @@ let frameUrl;
 let renderedId;
 let noticeTimer;
 let outage = false;
+let frameGeometry;
+let calibrationVersion;
+let calibrationEdited = false;
+let proposedAim;
+let previewPending = false;
+let previewSequence = 0;
+let previewTimer;
+let alignmentConfigVersion;
+const viewport = $("preview").parentElement;
+const quad = "quad_nozzle_linear";
 
 function label(value) {
   return names[value] ?? value ?? "—";
@@ -87,6 +107,8 @@ function clearFrame(message) {
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   frameUrl = undefined;
   renderedId = undefined;
+  frameGeometry = undefined;
+  $("video-aim").hidden = true;
   $("empty").hidden = false;
   set("empty", message);
   set("frame-meta", "—");
@@ -108,7 +130,11 @@ async function drawFrame(runtime) {
 
   if (renderedId !== frame.id) {
     const response = await fetch(`/api/v1/video/${view}?id=${frame.id}`, {signal: AbortSignal.timeout(3000)});
-    if (!response.ok || activeView !== view) return;
+    if (activeView !== view) return;
+    if (!response.ok) {
+      clearFrame("최신 프레임 수신 대기 중");
+      return;
+    }
     const id = Number(response.headers.get("X-Frame-Id"));
     const blob = await response.blob();
     if (activeView !== view) return;
@@ -120,6 +146,8 @@ async function drawFrame(runtime) {
     renderedId = id;
   }
   const matched = renderedId === frame.id;
+  frameGeometry = matched && (view === "rgb" || view === "overlay") ? frame : undefined;
+  drawVideoAim();
   const fields = [`프레임 ${renderedId}`];
   if (matched) {
     fields.push(`${frame.width} × ${frame.height}`, `${frame.clock} ${frame.timestamp_s.toFixed(3)} s`);
@@ -141,84 +169,259 @@ async function drawFrame(runtime) {
   }
 }
 
-function applyProfile(next) {
+function applyProfile(next, version) {
   profile = next;
+  alignmentConfigVersion = version;
   configEdited = false;
   for (const [key, id] of Object.entries(configFields)) $(id).value = profile[key];
   set("version", `적용 버전 ${profile.version}`);
 }
 
+function contained(width, height, frame) {
+  const scale = Math.min(width / frame.width, height / frame.height);
+  const w = frame.width * scale;
+  const h = frame.height * scale;
+  return {left: (width - w) / 2, top: (height - h) / 2, w, h};
+}
+
+function paintAim(context, aim, area, bounds, draft = false) {
+  if (!aim) return;
+  const [baseWidth, baseHeight] = aim.image_size;
+  const sx = area.w / baseWidth;
+  const sy = area.h / baseHeight;
+  const pixel = ([x, y]) => [area.left + x * sx, area.top + y * sy];
+  context.save();
+  context.beginPath();
+  context.rect(area.left, area.top, area.w, area.h);
+  context.clip();
+  context.lineWidth = 2;
+  context.font = "bold 13px system-ui";
+  context.shadowColor = "#000";
+  context.shadowBlur = 3;
+  const cross = ([x, y], color, caption, size = 8) => {
+    context.strokeStyle = context.fillStyle = color;
+    context.beginPath();
+    context.moveTo(x - size, y);
+    context.lineTo(x + size, y);
+    context.moveTo(x, y - size);
+    context.lineTo(x, y + size);
+    context.stroke();
+    if (caption) context.fillText(caption, x + 10, y - 8);
+  };
+  const [x, y] = pixel(aim.active_reference);
+  if (!draft) {
+    context.lineWidth = 1;
+    context.setLineDash([7, 5]);
+    context.strokeStyle = "#e8bb74";
+    context.strokeRect(x - bounds.exit_x * sx, y - bounds.exit_y * sy, 2 * bounds.exit_x * sx, 2 * bounds.exit_y * sy);
+    context.setLineDash([]);
+    context.strokeStyle = "#75cfe0";
+    context.strokeRect(x - bounds.enter_x * sx, y - bounds.enter_y * sy, 2 * bounds.enter_x * sx, 2 * bounds.enter_y * sy);
+  }
+  const color = draft ? "#f1b05f" : "#6ad5e9";
+  aim.nozzles.forEach((point, i) => cross(pixel(point), color, `N${i + 1}`));
+  if (aim.nozzles.length === 4) {
+    context.fillStyle = context.strokeStyle = color;
+    context.beginPath();
+    context.moveTo(x, y - 7);
+    context.lineTo(x + 7, y);
+    context.lineTo(x, y + 7);
+    context.lineTo(x - 7, y);
+    context.closePath();
+    context.stroke();
+    context.fillText("G", x + 10, y - 8);
+  }
+  if (!draft) {
+    const [rx, ry] = pixel(aim.camera_reference);
+    cross([rx, ry], "#b5beca", "", 4);
+    context.fillText("R", rx + 8, ry + 14);
+  }
+  context.restore();
+}
+
+function drawVideoAim() {
+  const canvas = $("video-aim");
+  const alignment = snapshot?.simulation.alignment;
+  canvas.hidden = !frameGeometry || outage || !alignment;
+  viewport.dataset.calibrating = String(!$("click-calibration").disabled && $("click-calibration").checked);
+  if (canvas.hidden) return;
+  const width = viewport.clientWidth;
+  const height = viewport.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio);
+  const area = contained(width, height, frameGeometry);
+  paintAim(context, alignment.aim, area, alignment.bounds);
+  paintAim(context, proposedAim, area, alignment.bounds, true);
+  if (snapshot.dry_run_input === "RGB" && activeView === "overlay" &&
+      alignment.sample?.frame_id === frameGeometry.id) {
+    paintTarget(context, alignment, area);
+  }
+}
+
+function paintTarget(context, alignment, area) {
+  const [width, height] = alignment.aim.image_size;
+  const point = ([x, y]) => [area.left + x * area.w / width, area.top + y * area.h / height];
+  const [x, y] = point(alignment.target_center);
+  context.strokeStyle = context.fillStyle = alignment.ready ? "#91e1b2" : "#ffadac";
+  context.lineWidth = 2;
+  context.beginPath();
+  context.moveTo(...point(alignment.aim.active_reference));
+  context.lineTo(x, y);
+  context.stroke();
+  context.beginPath();
+  context.arc(x, y, 5, 0, Math.PI * 2);
+  context.fill();
+}
+
 function drawAlignment(alignment) {
   const canvas = $("alignment");
   const drawing = canvas.getContext("2d");
-  const x = canvas.width / 2;
-  const y = canvas.height / 2;
   drawing.fillStyle = "#101720";
   drawing.fillRect(0, 0, canvas.width, canvas.height);
-  drawing.strokeStyle = "#28384a";
-  drawing.lineWidth = 1;
-  for (let point = 40; point < canvas.width; point += 40) {
-    drawing.beginPath();
-    drawing.moveTo(point, 0);
-    drawing.lineTo(point, canvas.height);
-    drawing.stroke();
-  }
-  for (let point = 40; point < canvas.height; point += 40) {
-    drawing.beginPath();
-    drawing.moveTo(0, point);
-    drawing.lineTo(canvas.width, point);
-    drawing.stroke();
-  }
-  if (profile) {
-    drawing.lineWidth = 3;
-    drawing.strokeStyle = "#e8bb74";
-    drawing.setLineDash([8, 8]);
-    drawing.strokeRect(x - profile.exit_x, y - profile.exit_y, profile.exit_x * 2, profile.exit_y * 2);
-    drawing.setLineDash([]);
-    drawing.strokeStyle = "#75cfe0";
-    drawing.strokeRect(x - profile.enter_x, y - profile.enter_y, profile.enter_x * 2, profile.enter_y * 2);
-  }
-  drawing.strokeStyle = "#f1f5fa";
-  drawing.beginPath();
-  drawing.moveTo(x - 12, y);
-  drawing.lineTo(x + 12, y);
-  drawing.moveTo(x, y - 12);
-  drawing.lineTo(x, y + 12);
-  drawing.stroke();
-  const sample = alignment?.sample;
-  if (sample) {
-    drawing.fillStyle = alignment.ready ? "#91e1b2" : "#ffadac";
-    drawing.beginPath();
-    drawing.arc(x + sample.x, y + sample.y, 10, 0, Math.PI * 2);
-    drawing.fill();
-  }
+  if (!alignment) return;
+  const area = {left: 0, top: 0, w: canvas.width, h: canvas.height};
+  paintAim(drawing, alignment.aim, area, alignment.bounds);
+  paintAim(drawing, proposedAim, area, alignment.bounds, true);
+  const sample = alignment.sample;
+  if (sample) paintTarget(drawing, alignment, area);
   set("alignment-info", sample ?
-    `${label(alignment.reason)} · X ${sample.x} / Y ${sample.y} px · 거리 오차 ${sample.distance_error} m · 표본 ${alignment.sample_count}` :
-    "모의 대상 대기 중");
+    `${label(alignment.reason)} · X ${sample.x.toFixed(1)} / Y ${sample.y.toFixed(1)} px · 거리 오차 ${sample.distance_error ?? "미확인"} · 표본 ${alignment.sample_count}` +
+      (snapshot?.dry_run_input === "RGB" ? ` · 수신→판정 ${alignment.host_to_decision_ms} ms` : "") :
+    label(alignment.reason));
+  const individual = alignment.individual_comparison?.map(([x, y], i) => `N${i + 1} (${x}, ${y})`);
+  set("individual", individual ? `개별 조준점 비교 오차 · ${individual.join(" · ")} px` : "");
+}
+
+function toggleSpacing() {
+  const enabled = $("nozzle-profile").value === quad;
+  $("spacing-row").hidden = !enabled;
+  $("spacing").required = enabled;
+}
+
+function loadCalibrationForm(profileId = snapshot.payload.selected_profile) {
+  const value = snapshot.payload.profiles[profileId];
+  $("nozzle-profile").value = profileId;
+  $("offset-x").value = value.offset_x;
+  $("offset-y").value = value.offset_y;
+  $("spacing").value = value.spacing ?? "";
+  $("mount-confirmed").checked = profileId === snapshot.payload.selected_profile && snapshot.payload.mount_confirmed;
+  toggleSpacing();
+}
+
+function clearDraft() {
+  calibrationEdited = false;
+  proposedAim = undefined;
+  previewPending = false;
+  $("aim-preview").hidden = true;
+  ++previewSequence;
+  clearTimeout(previewTimer);
+}
+
+function calibrationEdit() {
+  calibrationEdited = true;
+  proposedAim = undefined;
+  previewPending = true;
+  const sequence = ++previewSequence;
+  clearTimeout(previewTimer);
+  $("aim-preview").hidden = false;
+  set("aim-preview", "미리보기 확인 중");
+  drawAlignment(snapshot.simulation.alignment);
+  drawVideoAim();
+  buttons();
+  previewTimer = setTimeout(async () => {
+    if (sequence !== previewSequence) return;
+    if (!$("calibration").checkValidity()) {
+      set("aim-preview", "오프셋과 간격을 입력하세요");
+      previewPending = false;
+      return;
+    }
+    try {
+      const value = await request("/api/v1/calibration/nozzle/preview", "POST", calibrationBody());
+      if (sequence !== previewSequence) return;
+      proposedAim = value;
+      set("aim-preview", `미리보기 · 기준점 (${value.active_reference.join(", ")})` +
+        (value.total_spacing_px == null ? "" : ` · 전체 간격 ${value.total_spacing_px} px`));
+      drawAlignment(snapshot.simulation.alignment);
+      drawVideoAim();
+    } catch (error) {
+      if (sequence === previewSequence) set("aim-preview", label(error.message));
+    } finally {
+      if (sequence === previewSequence) {
+        previewPending = false;
+        buttons();
+      }
+    }
+  }, 170);
+}
+
+function calibrationBody() {
+  return {session_id: snapshot.session_id, version: calibrationVersion, profile_id: $("nozzle-profile").value,
+    mount_confirmed: $("mount-confirmed").checked, offset_x: $("offset-x").valueAsNumber,
+    offset_y: $("offset-y").valueAsNumber, spacing: $("nozzle-profile").value === quad ? $("spacing").valueAsNumber : null};
+}
+
+function comparison() {
+  request("/api/v1/simulation/comparison").then(data => {
+    const time = value => value == null ? "미충족" : `${value}초`;
+    set("comparison", `합성 ${data.samples}프레임 · 엄격 예시 ${time(data.results.strict_example.first_aligned_sec)} · 적용 정책 ${time(data.results.active_policy.first_aligned_sec)}`);
+  }).catch(() => {});
 }
 
 function buttons() {
-  const {runtime, simulation} = snapshot || {};
+  const {runtime, simulation, operating_mode: mode, flight, payload} = snapshot || {};
   const disabled = !snapshot || outage || busy;
   const simActive = inProgress.has(simulation?.state);
   $("detect-on").disabled = disabled || runtime.detection_enabled;
   $("detect-off").disabled = disabled || !runtime.detection_enabled;
-  $("mission-on").disabled = disabled || simActive || !runtime.detection_enabled;
+  $("mission-on").disabled = disabled || mode !== "DRY_RUN" || simActive || !runtime.detection_enabled;
   $("mission-off").disabled = disabled || (!simActive && simulation?.state !== "FAULT");
-  $("fault").disabled = disabled;
-  $("save").disabled = disabled || simActive || !profile;
-  for (const id of Object.values(configFields)) $(id).disabled = disabled || simActive;
+  $("fault").disabled = disabled || mode !== "DRY_RUN";
+  $("operating-mode").disabled = disabled;
+  $("dry-run-input").disabled = disabled || mode !== "DRY_RUN";
+  const locked = disabled || simActive || flight?.armed || [2, 3, 4].includes(flight?.landed_state);
+  $("save").disabled = locked || !profile;
+  for (const id of Object.values(configFields)) $(id).disabled = locked;
+  for (const id of ["nozzle-profile", "mount-confirmed", "offset-x", "offset-y", "spacing", "reset-nozzle"]) $(id).disabled = locked;
+  $("apply-nozzle").disabled = locked || !calibrationEdited || previewPending || !proposedAim;
+  $("save-nozzle").disabled = locked || !payload?.can_save || calibrationEdited;
+  $("cancel-nozzle").disabled = disabled || !calibrationEdited;
+  $("click-calibration").disabled = locked || !frameGeometry;
+  viewport.dataset.calibrating = String(!$("click-calibration").disabled && $("click-calibration").checked);
 }
 
 function render(next) {
-  const {runtime, simulation, flight, vio, range, spray} = next;
+  const {runtime, simulation, flight, vio, range, spray, payload, target, payload_work: work} = next;
   const newSession = snapshot?.session_id !== next.session_id;
   if (newSession) {
     profile = undefined;
     configEdited = false;
+    clearDraft();
+    calibrationVersion = undefined;
     clearFrame("프레임 대기 중");
   }
   snapshot = next;
+  if (!calibrationEdited && calibrationVersion !== payload.config_version) {
+    calibrationVersion = payload.config_version;
+    loadCalibrationForm();
+    comparison();
+  }
+  if (!profile || (!configEdited && alignmentConfigVersion !== payload.config_version)) {
+    applyProfile(simulation.alignment.bounds, payload.config_version);
+  }
+  const saved = payload.saved;
+  const selected = $("nozzle-profile").value;
+  const savedSelection = saved?.selected_profile === quad ? "4노즐" : "1노즐";
+  const appliedName = payload.selected_profile === quad ? "4노즐" : "1노즐";
+  set("calibration-version", `적용 ${appliedName} v${payload.config_version}` +
+    (payload.mount_confirmed ? " · 장착 확인" : " · 장착 확인 대기") +
+    (saved ? ` · 저장 ${savedSelection} v${saved.config_version}` : " · 저장값 없음") +
+    (selected !== payload.selected_profile ? " · 프로필 선택 편집 중" : ""));
+  set("payload-fit", `형태 ${target ? label(target.shape) + (target.valid ? ` · W:H ${target.ratio}` : " · 추정 대기") : "대기"} · 분사 적합성 미검증` +
+    (work.followup_candidate ? " · 1노즐 작업 검토 대상" : ""));
+  set("payload-reasons", work.reasons.map(label).join(" · "));
   badge("connection", "Jetson 연결됨", "good");
   set("source", runtime.source === "FILE_REPLAY" ? "파일 재생" : "OAK 카메라");
   set("model", runtime.device ? `${label(runtime.model)} · ${runtime.device}` : label(runtime.model));
@@ -240,7 +443,13 @@ function render(next) {
   set("mode", simulation.mode === "SIMULATED_EXTERNAL" ? "외부 제어 (모의)" : "수동 (모의)");
   set("reason", label(simulation.reason));
   set("spray", spray.permitted ? "허용" : "차단");
-  if (!busy) $("fault").value = simulation.fault ?? "";
+  badge("run-badge", next.operating_mode === "DRY_RUN" ? "Dry Run" : "Detection",
+    next.operating_mode === "DRY_RUN" ? "sim" : "neutral");
+  if (!busy) {
+    $("fault").value = simulation.fault ?? "";
+    $("operating-mode").value = next.operating_mode;
+    $("dry-run-input").value = next.dry_run_input;
+  }
   const measure = (id, value, unit) => set(id, value == null ? "—" : `${value} ${unit}`);
   measure("capture-fps", runtime.capture_fps, "FPS");
   measure("inference-fps", runtime.inference_fps, "FPS");
@@ -257,6 +466,35 @@ function render(next) {
     set("camera", parts.join(" · "));
   } else {
     set("camera", runtime.source === "FILE_REPLAY" ? runtime.source_name : (runtime.input_error ?? "장치 확인 중"));
+  }
+  const hardware = [
+    flight.heartbeat_age_ms != null ? `FC heartbeat ${flight.heartbeat_age_ms} ms 전` : "FC heartbeat 미수신",
+    flight.battery_voltage_v != null ? `FC 배터리 ${flight.battery_voltage_v} V` : "FC 배터리 미확인",
+    range.valid ? `거리 수신 ${range.age_ms} ms 전` : "거리 미검증",
+    "밸브 물리 상태 미확인 · 펌프 수동", "QGC / UART 경로 미검증"
+  ];
+  set("hardware", hardware.join(" · "));
+  const host = runtime.sensors.host;
+  if (host && !host.error) {
+    const percent = value => value == null ? "—" : `${value}%`;
+    const temps = Object.entries(host.temperatures_c).map(([name, value]) => `${name} ${value} °C`);
+    set("host-metrics", [
+      `CPU ${percent(host.cpu_percent)}`, `GPU ${percent(host.gpu_percent)}`,
+      `RAM ${host.ram_used_mib ?? "—"}/${host.ram_total_mib ?? "—"} MiB`,
+      `전력 모드 ${host.power_mode ?? "미확인"}`, ...temps, "스로틀링 미검증"
+    ].join(" · "));
+  } else {
+    set("host-metrics", "Jetson 지표 수집 대기");
+  }
+  const perf = runtime.performance;
+  if (perf) {
+    const stage = (name, values) => values ? `${name} ${values.p50}/${values.p95}/${values.max} ms` : null;
+    set("latency", [
+      `검출 ${perf.detections_fps ?? "—"} FPS · 송출(${activeView}) ${perf.served_fps[activeView] ?? "—"} FPS`,
+      `대기열 ${perf.queue_pending}/${perf.queue_capacity} · 추론 전 덮어쓰기 ${perf.inference_overwritten} · 카메라 시퀀스 누락 ${perf.camera_sequence_gaps} · 입력 오류/재시도 ${perf.capture_retries}`,
+      ...[stage("센서→호스트", perf.capture_to_host_ms), stage("호스트→추론 결과", perf.host_to_result_ms),
+        stage("호스트→HTTP", perf.host_to_http_ms)].filter(Boolean)
+    ].join(" · ") + " (p50/p95/최대)");
   }
   $("events").replaceChildren(...runtime.events.slice(-12).reverse().map(event => {
     const item = document.createElement("li");
@@ -275,17 +513,13 @@ async function poll() {
   try {
     const next = await request("/api/v1/status");
     outage = false;
-    const newSession = render(next);
-    if (newSession || !profile || (!configEdited && profile.version !== next.simulation.alignment.profile_version)) {
-      applyProfile(await request("/api/v1/config/alignment"));
-      drawAlignment(next.simulation.alignment);
-      buttons();
-    }
+    render(next);
     if (inProgress.has(next.simulation.state)) {
       await request("/api/v1/simulation/heartbeat", "POST", {client_id: clientId, session_id: next.session_id});
     }
     try {
       await drawFrame(next.runtime);
+      buttons();
     } catch {
       clearFrame("영상 프레임을 받을 수 없습니다");
     }
@@ -295,9 +529,11 @@ async function poll() {
     badge("detection", "확인 불가", "neutral");
     badge("input", "연결 끊김", "bad");
     for (const id of ["model", "source", "flight", "sensors", "mission", "mode", "spray",
-                      "capture-fps", "inference-fps", "p95", "quality", "camera"]) set(id, "—");
+                      "capture-fps", "inference-fps", "p95", "quality", "camera", "hardware", "host-metrics", "latency", "payload-fit", "payload-reasons", "calibration-version", "individual"]) set(id, "—");
     set("reason", "Jetson 상태를 가져올 수 없습니다");
+    badge("run-badge", "확인 불가", "neutral");
     set("alignment-info", "—");
+    drawAlignment(null);
     $("events").replaceChildren();
     clearFrame("서버 연결 대기 중");
     buttons();
@@ -351,22 +587,95 @@ $("profile").addEventListener("input", () => { configEdited = true; });
 $("profile").addEventListener("submit", event => {
   event.preventDefault();
   perform(async () => {
-    const body = {version: profile.version, session_id: snapshot.session_id};
+    const body = {version: profile.version, config_version: alignmentConfigVersion, session_id: snapshot.session_id};
     for (const [key, id] of Object.entries(configFields)) body[key] = key === "method" ? $(id).value : Number($(id).value);
     try {
-      applyProfile(await request("/api/v1/config/alignment", "PATCH", body));
-      drawAlignment(snapshot.simulation.alignment);
+      await request("/api/v1/config/alignment", "PATCH", body);
+      configEdited = false;
+      render(await request("/api/v1/status"));
       notify("모의 정렬 설정을 적용했습니다");
     } catch (error) {
-      if (error.message === "CONFIG_VERSION_MISMATCH") applyProfile(await request("/api/v1/config/alignment"));
+      if (error.message === "CONFIG_VERSION_MISMATCH") {
+        configEdited = false;
+        render(await request("/api/v1/status"));
+      }
       throw error;
     }
   });
 });
-request("/api/v1/simulation/comparison").then(data => {
-  const times = [data.results.strict_example.first_aligned_sec, data.results.relaxed_proposal.first_aligned_sec];
-  if (times.every(value => value != null)) {
-    set("comparison", `합성 ${data.samples}프레임 · 엄격 예시 ${times[0]}초 · 완화 제안 ${times[1]}초`);
-  }
-}).catch(() => {});
+function setMode() {
+  return perform(async () => {
+    await request("/api/v1/mode", "POST", {session_id: snapshot.session_id,
+      mode: $("operating-mode").value, input: $("dry-run-input").value});
+    render(await request("/api/v1/status"));
+  });
+}
+$("operating-mode").addEventListener("change", setMode);
+$("dry-run-input").addEventListener("change", setMode);
+
+$("nozzle-profile").addEventListener("change", () => {
+  loadCalibrationForm($("nozzle-profile").value);
+  calibrationEdit();
+});
+for (const id of ["offset-x", "offset-y", "spacing", "mount-confirmed"]) $(id).addEventListener("input", calibrationEdit);
+$("reset-nozzle").addEventListener("click", () => {
+  $("offset-x").value = 0;
+  $("offset-y").value = 0;
+  $("spacing").value = $("nozzle-profile").value === quad ? 100 : "";
+  calibrationEdit();
+});
+$("cancel-nozzle").addEventListener("click", () => {
+  clearDraft();
+  calibrationVersion = undefined;
+  render(snapshot);
+  drawVideoAim();
+});
+$("calibration").addEventListener("submit", event => {
+  event.preventDefault();
+  if ($("apply-nozzle").disabled) return;
+  perform(async () => {
+    try {
+      await request("/api/v1/calibration/nozzle/apply", "POST", calibrationBody());
+    } catch (error) {
+      if (error.message === "CONFIG_VERSION_MISMATCH") {
+        clearDraft();
+        calibrationVersion = undefined;
+        configEdited = false;
+        render(await request("/api/v1/status"));
+        drawVideoAim();
+      }
+      throw error;
+    }
+    clearDraft();
+    configEdited = false;
+    calibrationVersion = undefined;
+    render(await request("/api/v1/status"));
+    drawVideoAim();
+    notify("모의 보정을 적용했습니다");
+  });
+});
+$("save-nozzle").addEventListener("click", () => perform(async () => {
+  if (calibrationEdited) return;
+  await request("/api/v1/calibration/nozzle/save", "POST", {session_id: snapshot.session_id, version: calibrationVersion});
+  render(await request("/api/v1/status"));
+  notify("적용 보정을 저장했습니다");
+}));
+$("click-calibration").addEventListener("input", buttons);
+viewport.addEventListener("click", event => {
+  if ($("click-calibration").disabled || !$("click-calibration").checked) return;
+  const rect = viewport.getBoundingClientRect();
+  const area = contained(viewport.clientWidth, viewport.clientHeight, frameGeometry);
+  const x = (event.clientX - rect.left - viewport.clientLeft - area.left) / area.w;
+  const y = (event.clientY - rect.top - viewport.clientTop - area.top) / area.h;
+  if (x < 0 || x >= 1 || y < 0 || y >= 1) return;
+  const aim = snapshot.payload.aim;
+  $("offset-x").value = Math.round(x * aim.image_size[0] - aim.camera_reference[0]);
+  $("offset-y").value = Math.round(y * aim.image_size[1] - aim.camera_reference[1]);
+  calibrationEdit();
+});
+$("video-fullscreen").addEventListener("click", () => {
+  const change = document.fullscreenElement ? document.exitFullscreen() : viewport.requestFullscreen();
+  change.catch(() => notify("전체화면을 열 수 없습니다"));
+});
+new ResizeObserver(drawVideoAim).observe(viewport);
 poll();

@@ -1,6 +1,8 @@
 """Single-owner OAK capture. Camera timestamps are preserved per stream."""
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 from time import monotonic
 
 import cv2
@@ -51,11 +53,29 @@ def build_pipeline(dai, features, imu_type):
     return pipeline, streams
 
 
+def blocked_usb_device():
+    for device in Path("/sys/bus/usb/devices").glob("*"):
+        try:
+            if (device / "idVendor").read_text().strip() != "03e7":
+                continue
+            bus = int((device / "busnum").read_text())
+            number = int((device / "devnum").read_text())
+            node = Path(f"/dev/bus/usb/{bus:03d}/{number:03d}")
+            if node.exists() and not os.access(node, os.R_OK | os.W_OK):
+                return str(node)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def oak_capture(stop, publish, sensor):
     import depthai as dai
 
     found, info = dai.Device.getFirstAvailableDevice()
     if not found:
+        blocked = blocked_usb_device()
+        if blocked:
+            raise RuntimeError(f"Movidius USB 장치는 열거됐으나 카메라 사용 권한이 없습니다 ({blocked})")
         raise RuntimeError("OAK 카메라가 감지되지 않았습니다")
     with dai.Device(info) as device:
         features = {item.socket: item for item in device.getConnectedCameraFeatures()}
@@ -96,6 +116,9 @@ def oak_capture(stop, publish, sensor):
                             "clock": "oak_device", "calibration_id": calibration_id}
                 if name == "rgb":
                     last_rgb = monotonic()
+                    # DepthAI's host-synchronized timestamp shares the dai.Clock domain.
+                    transit = (dai.Clock.now() - packet.getTimestamp()).total_seconds() * 1000
+                    metadata["capture_to_host_ms"] = round(transit, 1) if transit >= 0 else None
                 if name == "depth":
                     image = packet.getFrame()
                     valid = image > 0

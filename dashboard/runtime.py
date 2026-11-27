@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from camera import oak_capture
+from diagnostics import monitor as host_monitor
 
 
 @dataclass
@@ -32,6 +33,18 @@ class Runtime:
         self.latest = None
         self.capture_times = deque(maxlen=60)
         self.inference_times = deque(maxlen=60)
+        self.detected_times = deque(maxlen=60)
+        self.delivery_times = {name: deque(maxlen=120) for name in ("rgb", "overlay", "left", "right", "depth")}
+        self.frame_latency = deque(maxlen=60)
+        self.delivery_latency = deque(maxlen=120)
+        self.ingest_latency = deque(maxlen=60)
+        self.rgb_received = 0
+        self.rgb_accepted = 0
+        self.rgb_overwritten = 0
+        self.capture_discontinuities = 0
+        self.last_sensor_sequence = None
+        self.last_inference_rgb_index = None
+        self.capture_retries = 0
         self.input_state = "CONNECTING"
         self.input_error = None
         self.model_state = "LOADING"
@@ -51,6 +64,7 @@ class Runtime:
         self.workers = [
             Thread(target=self.capture, name="capture", daemon=True),
             Thread(target=self.infer, name="cuda", daemon=True),
+            Thread(target=self.monitor, name="host", args=("host", host_monitor, ()), daemon=True),
         ]
         for name, reader, args in readers:
             self.workers.append(Thread(target=self.monitor, name=name,
@@ -76,6 +90,7 @@ class Runtime:
         with self.cond:
             if enabled != self.detection:
                 self.generation += 1
+                self.last_inference_rgb_index = None
                 self.detection = enabled
                 self.clear_overlay()
                 self.cond.notify_all()
@@ -109,6 +124,14 @@ class Runtime:
             metadata["id"] = self.frame_id
             self.store_preview(name, Preview(metadata, jpeg))
             if name == "rgb":
+                self.rgb_received += 1
+                metadata["rgb_index"] = self.rgb_received
+                sequence = metadata.get("sequence")
+                if self.last_sensor_sequence is not None and type(sequence) is int:
+                    self.capture_discontinuities += max(0, sequence - self.last_sensor_sequence - 1)
+                self.last_sensor_sequence = sequence
+                if metadata.get("capture_to_host_ms") is not None:
+                    self.ingest_latency.append(metadata["capture_to_host_ms"])
                 if self.input_state != "READY":
                     self.log("INPUT_READY")
                 self.input_state, self.input_error = "READY", None
@@ -119,6 +142,10 @@ class Runtime:
     def sensor(self, name, data):
         with self.cond:
             self.sensors[name] = {**data, "received": monotonic()}
+
+    def sensor_status(self, name):
+        with self.cond:
+            return dict(self.sensors.get(name, {}))
 
     def capture_file(self):
         path = Path(self.source)
@@ -169,6 +196,8 @@ class Runtime:
                     self.latest = None
                     self.generation += 1
                     self.capture_times.clear()
+                    self.last_sensor_sequence = self.last_inference_rgb_index = None
+                    self.capture_retries += 1
                     self.sensors.pop("camera", None)
                     self.sensors.pop("imu", None)
                     self.preview.clear()
@@ -213,6 +242,11 @@ class Runtime:
                 frame, image = self.latest
                 generation = self.generation
                 processed = (generation, frame["id"])
+                index = frame["rgb_index"]
+                if self.last_inference_rgb_index is not None:
+                    self.rgb_overwritten += max(0, index - self.last_inference_rgb_index - 1)
+                self.last_inference_rgb_index = index
+                self.rgb_accepted += 1
             try:
                 start = monotonic()
                 result = model.predict(image, device=0, imgsz=640, verbose=False)[0]
@@ -238,6 +272,9 @@ class Runtime:
                             continue
                         self.store_preview("overlay", Preview(metadata, jpeg))
                         self.inference_times.append((end, metadata["inference_ms"]))
+                        self.frame_latency.append(metadata["frame_to_result_ms"])
+                        if detections:
+                            self.detected_times.append(end)
                         self.model_error = None
             except Exception as exc:
                 with self.cond:
@@ -258,6 +295,21 @@ class Runtime:
                 return None
             return preview
 
+    def delivered(self, name, metadata, now):
+        with self.cond:
+            window = self.delivery_times[name]
+            window.append((now, metadata["id"]))
+            self.delivery_latency.append((now - metadata["received"]) * 1000)
+
+    @staticmethod
+    def summary(values):
+        values = sorted(values)
+        if not values:
+            return None
+        return {"p50": round(values[(len(values) - 1) // 2], 1),
+                "p95": round(values[(len(values) * 95 + 99) // 100 - 1], 1),
+                "max": round(values[-1], 1)}
+
     @staticmethod
     def fps(times, now):
         recent = [stamp for stamp in times if now - stamp <= 4]
@@ -272,7 +324,14 @@ class Runtime:
                 preview = self.preview_for(name, now)
                 if preview:
                     previews[name] = {**preview.metadata, "age_ms": round((now - preview.metadata["received"]) * 1000)}
-            latencies = sorted(latency for _, latency in self.inference_times)
+            inference = self.summary(latency for _, latency in self.inference_times)
+            deliveries = {}
+            for name, window in self.delivery_times.items():
+                recent = {}
+                for timestamp, frame_id in window:
+                    if now - timestamp <= 4:
+                        recent.setdefault(frame_id, timestamp)
+                deliveries[name] = self.fps(recent.values(), now)
             recent_rgb = "rgb" in previews
             sensors = {name: data for name, data in self.sensors.items()
                        if recent_rgb or name not in ("camera", "imu")}
@@ -289,5 +348,16 @@ class Runtime:
                 "previews": previews, "sensors": sensors, "events": list(self.events),
                 "capture_fps": self.fps(self.capture_times, now),
                 "inference_fps": self.fps((stamp for stamp, _ in self.inference_times), now),
-                "p95_ms": latencies[(len(latencies) * 95 + 99) // 100 - 1] if latencies else None,
+                "p95_ms": inference["p95"] if inference else None,
+                "performance": {
+                    "detections_fps": self.fps(self.detected_times, now),
+                    "served_fps": deliveries, "capture_to_host_ms": self.summary(self.ingest_latency),
+                    "inference_ms": inference, "host_to_result_ms": self.summary(self.frame_latency),
+                    "host_to_http_ms": self.summary(self.delivery_latency), "queue_capacity": 1,
+                    "queue_pending": int(self.detection and self.latest is not None and
+                                         self.latest[0]["rgb_index"] != self.last_inference_rgb_index),
+                    "rgb_received": self.rgb_received, "rgb_accepted": self.rgb_accepted,
+                    "inference_overwritten": self.rgb_overwritten, "camera_sequence_gaps": self.capture_discontinuities,
+                    "capture_retries": self.capture_retries,
+                },
             }

@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "config_version": 2,
+  "selected_profile": "quad_nozzle_linear",
+  "profiles": {
+    "single_nozzle": {
+      "offset_x": 0,
+      "offset_y": 0,
+      "spacing": null,
+      "alignment": {
+        "version": 1,
+        "enter_x": 100,
+        "enter_y": 80,
+        "exit_x": 150,
+        "exit_y": 130,
+        "method": "rolling_majority",
+        "hold_sec": 0.3
+      }
+    },
+    "quad_nozzle_linear": {
+      "offset_x": 40,
+      "offset_y": 80,
+      "spacing": 100,
+      "alignment": {
+        "version": 1,
+        "enter_x": 100,
+        "enter_y": 80,
+        "exit_x": 150,
+        "exit_y": 130,
+        "method": "rolling_majority",
+        "hold_sec": 0.3
+      }
+    }
+  }
+}

@@ -17,7 +17,9 @@ from pymavlink.dialects.v20 import ardupilotmega as mav
 from app import Controller, HTTPServer
 from camera import build_pipeline
 from mission import Alignment, Mission, Profile, Sample, compare
-from runtime import Runtime
+from payload import Calibration, DetectionTrack, QUAD, SINGLE, bbox_details
+from replay import compare_recording
+from runtime import Preview, Runtime
 from telemetry import TFLunaDecoder, mavlink_receiver
 
 
@@ -222,7 +224,14 @@ class APITests(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
+    def dry_run(self, input_kind="SYNTHETIC"):
+        self.assertEqual(self.fetch("mode", "POST", {**self.command, "mode": "DRY_RUN", "input": input_kind})[0], 200)
+
     def test_command_deduplication_and_no_live_authority(self):
+        self.assertEqual(self.fetch("mission/enable", "POST", self.command), (409, {"error": "DRY_RUN_REQUIRED"}))
+        self.assertEqual(self.fetch("mode", "POST", {**self.command, "mode": "LIVE"}),
+                         (409, {"error": "LIVE_OUTPUT_DISABLED"}))
+        self.dry_run()
         response = self.fetch("mission/enable", "POST", self.command)
         self.assertEqual(response[0], 202)
         self.assertEqual(response, self.fetch("mission/enable", "POST", self.command))
@@ -241,6 +250,7 @@ class APITests(unittest.TestCase):
         self.assertTrue(self.runtime.detection)
 
     def test_detection_off_releases_simulation_and_rejects_new_request(self):
+        self.dry_run()
         self.fetch("mission/enable", "POST", self.command)
         request = {**self.command, "request_id": str(uuid4())}
         self.assertEqual(self.fetch("detection/disable", "POST", request)[0], 200)
@@ -250,3 +260,166 @@ class APITests(unittest.TestCase):
         request["request_id"] = str(uuid4())
         self.assertEqual(self.fetch("mission/enable", "POST", request),
                          (409, {"error": "DETECTION_DISABLED"}))
+
+    def test_preview_apply_conflict_and_separate_mount_confirmation(self):
+        path = "calibration/nozzle/"
+        example = {"session_id": self.controller.session_id, "version": 1, "profile_id": QUAD,
+                   "offset_x": 40, "offset_y": 80, "spacing": 100}
+        code, preview = self.fetch(path + "preview", "POST", example)
+        self.assertEqual(code, 200)
+        self.assertEqual(preview["active_reference"], [360, 320])
+        self.assertEqual(preview["nozzles"], [[210, 320], [310, 320], [410, 320], [510, 320]])
+        self.assertEqual(self.fetch("status")[1]["payload"]["selected_profile"], SINGLE)
+        self.assertEqual(self.fetch(path + "apply", "POST", example)[0], 200)
+        self.assertEqual(self.fetch(path + "apply", "POST", example), (409, {"error": "CONFIG_VERSION_MISMATCH"}))
+        code, state = self.fetch("status")
+        self.assertFalse(state["payload"]["mount_confirmed"])
+        self.assertFalse(state["payload"]["calibration_verified"])
+        self.assertIsNone(state["payload"]["saved"])
+        self.assertEqual(state["simulation"]["alignment"]["aim"]["nozzles"], preview["nozzles"])
+        self.assertFalse(state["spray"]["permitted"])
+        for route in ("flight/command", "servo/command", "valve/open", "spray/enable"):
+            self.assertEqual(self.fetch(route, "POST", self.command)[0], 404)
+
+    def test_invalid_config_and_armed_configuration_guard(self):
+        route = "calibration/nozzle/apply"
+        data = {"session_id": self.controller.session_id, "version": 1, "profile_id": QUAD,
+                "offset_x": 40, "offset_y": 80, "spacing": 100}
+        for invalid in ({"offset_x": float("nan")}, {"offset_y": float("inf")}, {"spacing": -1},
+                        {"spacing": 210}, {"offset_y": -300}, {"profile_id": "2x2"}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.fetch(route, "POST", {**data, **invalid})[0], 400)
+                self.assertEqual(self.fetch("status")[1]["payload"]["config_version"], 1)
+        self.runtime.sensor("flight", {"heartbeat_at": monotonic(), "armed": True})
+        self.assertEqual(self.fetch(route, "POST", data), (409, {"error": "FLIGHT_CONFIG_LOCKED"}))
+        self.runtime.sensor("flight", {"heartbeat_at": monotonic(), "armed": False, "landed_state": 2})
+        self.assertEqual(self.fetch(route, "POST", data), (409, {"error": "FLIGHT_CONFIG_LOCKED"}))
+        self.runtime.sensor("flight", {"heartbeat_at": monotonic() - 5, "armed": False})
+        self.assertEqual(self.fetch(route, "POST", data), (409, {"error": "FLIGHT_CONFIG_LOCKED"}))
+
+    def test_current_alignment_edit_needs_explicit_save(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.controller.payload.path = Path(root) / "settings.json"
+            data = {"session_id": self.controller.session_id, "version": 1,
+                    "config_version": 1, "enter_x": 95}
+            self.assertEqual(self.fetch("config/alignment", "PATCH", data)[0], 200)
+            self.assertFalse(self.controller.payload.path.exists())
+            data = {"session_id": self.controller.session_id, "version": 2}
+            self.assertEqual(self.fetch("calibration/nozzle/save", "POST", data)[0], 200)
+            restored = Controller(self.runtime, self.controller.payload.path)
+            self.assertEqual(restored.mission.profile.enter_x, 95)
+
+    def test_mode_change_and_timeout_clear_mission(self):
+        self.dry_run()
+        self.fetch("simulation/fault", "POST", {**self.command, "fault": "MODE_TIMEOUT"})
+        code, operation = self.fetch("mission/enable", "POST", self.command)
+        self.assertEqual(code, 202)
+        self.controller.advance(monotonic() + 2.1)
+        state = self.fetch("status")[1]
+        self.assertEqual(state["simulation"]["reason"], "MODE_TIMEOUT")
+        self.assertEqual(state["simulation"]["operation"]["status"], "REJECTED")
+        self.assertFalse(state["live_available"])
+        self.assertEqual(self.fetch("mode", "POST", {**self.command, "mode": "DETECTION"})[0], 200)
+        self.assertEqual(self.fetch("status")[1]["simulation"]["mode"], "MANUAL")
+
+
+class PayloadTests(unittest.TestCase):
+    def test_coordinates_and_spacing_changes(self):
+        base = Calibration(40, 80, 100).aim(QUAD, 1)
+        moved = Calibration(50, 90, 100).aim(QUAD, 2)
+        self.assertEqual(moved["nozzles"], [(x + 10, y + 10) for x, y in base["nozzles"]])
+        self.assertEqual(moved["total_spacing_px"], 300)
+        expanded = Calibration(40, 80, 120).aim(QUAD, 2)
+        self.assertEqual(expanded["active_reference"], base["active_reference"])
+        self.assertEqual(expanded["nozzles"], [(180, 320), (300, 320), (420, 320), (540, 320)])
+        self.assertEqual(expanded["total_spacing_px"], 360)
+        self.assertEqual(Calibration(-15, -10).aim(SINGLE, 1)["nozzles"], [(305, 230)])
+        self.assertEqual(Calibration().aim(SINGLE, 1)["nozzles"], [(320, 240)])
+
+    def test_profiles_migrate_and_prepare_clean_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "alignment.json"
+            path.write_text('{"version": 4, "enter_x": 99}')
+            runtime = Runtime("oak", Path("/unused"))
+            controller = Controller(runtime, path)
+            self.assertEqual(controller.mission.profile.enter_x, 99)
+            controller.calibration("apply", {"version": 4, "profile_id": QUAD, "mount_confirmed": True,
+                                            "offset_x": 40, "offset_y": 80, "spacing": 100}, monotonic())
+            self.assertEqual(controller.mission.profile.enter_x, 100)
+            self.assertTrue(controller.payload.confirmed)
+            self.assertEqual(Controller(runtime, path).payload.selected, SINGLE)
+            controller.calibration("save", {"version": 5}, monotonic())
+            resumed = Controller(runtime, path)
+            self.assertEqual(resumed.payload.selected, QUAD)
+            self.assertEqual(resumed.payload.active[QUAD].offset_x, 40)
+            self.assertEqual(resumed.payload.active[SINGLE].alignment.enter_x, 99)
+            self.assertFalse(resumed.payload.confirmed)
+            self.assertEqual(resumed.mode, "DETECTION")
+            self.assertEqual(resumed.mission.state, "STANDBY")
+            path.write_text("{invalid")
+            recovered = Controller(runtime, path)
+            self.assertEqual(recovered.payload.selected, SINGLE)
+            self.assertFalse(recovered.payload.confirmed)
+
+    def test_shape_and_target_lock(self):
+        self.assertEqual(bbox_details((10, 10, 48, 20), 640, 480)["shape"], "HORIZONTAL")
+        self.assertEqual(bbox_details((10, 10, 25, 48), 640, 480)["shape"], "VERTICAL")
+        for bbox in ((10, 10, 18, 18), (10, 10, 180, 180)):
+            self.assertEqual(bbox_details(bbox, 640, 480)["shape"], "COMPACT")
+        self.assertEqual(bbox_details((0, 10, 15, 48), 640, 480)["shape"], "UNKNOWN")
+        self.assertIsNone(bbox_details((0, 10, float("nan"), 48), 640, 480))
+        track = DetectionTrack()
+        frame = {"id": 1, "received": 3, "width": 640, "height": 480,
+                 "detections": [{"bbox": [10, 10, 25, 48], "class_id": 1, "confidence": 0.9}]}
+        first = track.observe(frame, 3.03)
+        for _ in range(5):
+            self.assertFalse(track.observe(frame, 3.03)["valid"])
+        track.observe({**frame, "id": 2, "received": 3.1}, 3.13)
+        third = track.observe({**frame, "id": 3, "received": 3.2}, 3.23)
+        self.assertEqual(third["target_id"], first["target_id"])
+        self.assertEqual(third["shape"], "VERTICAL")
+        self.assertTrue(third["valid"])
+        self.assertIsNone(track.observe(frame, 4.0))
+
+    def test_rgb_error_matches_active_overlay_and_safety_status(self):
+        runtime = Runtime("input.avi", Path("/unused"))
+        controller = Controller(runtime)
+        now = monotonic()
+        controller.calibration("apply", {"version": 1, "profile_id": QUAD, "mount_confirmed": True,
+                                        "offset_x": 40, "offset_y": 80, "spacing": 100}, now)
+        controller.input_kind = "RGB"
+        controller.mode = "DRY_RUN"
+        advance(controller.mission, now + 0.01)
+        for frame_id in range(1, 11):
+            received = now + 0.8 + frame_id / 8
+            frame = {"id": frame_id, "received": received, "width": 640, "height": 360,
+                     "detections": [{"bbox": [350, 200, 370, 280], "class_id": 1, "confidence": 0.9}]}
+            runtime.store_preview("overlay", Preview(frame, b""))
+            controller.advance(received + 0.01)
+        report = controller.alignment_snapshot(controller.mission.snapshot())
+        self.assertEqual(report["target_center"], (360, 320))
+        self.assertEqual((report["sample"]["x"], report["sample"]["y"]), (0, 0))
+        self.assertEqual(report["individual_comparison"], [[150, 0], [50, 0], [-50, 0], [-150, 0]])
+        self.assertTrue(report["ready"])
+        self.assertIsNone(report["sample"]["distance_error"])
+        self.assertFalse(controller.snapshot()["spray"]["permitted"])
+        controller.advance(received + 0.5)
+        self.assertFalse(controller.mission.alignment.aligned)
+        self.assertEqual(controller.mission.alignment.reason, "TARGET_STALE")
+        controller.mission.release(now)
+        controller.calibration("apply", {"version": 2, "profile_id": SINGLE, "offset_x": 0,
+                                        "offset_y": 0, "spacing": None}, now)
+        self.assertIsNone(controller.mission.alignment.sample)
+
+    def test_replay_comparison_uses_loaded_reference(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "trace.jsonl"
+            records = []
+            for i in range(10):
+                records.append({"session_id": "test", "mission_id": "trial", "config_version": 1,
+                                "evaluated": 1 + i / 10, "captured": 1 + i / 10, "frame_id": i,
+                                "target_id": "target", "target_center": [460, 240], "distance_error": None})
+            path.write_text("".join(json.dumps(row) + "\n" for row in records))
+            outputs = compare_recording(path, Profile(), (460, 240))["recordings"][0]["results"]
+            self.assertIsNone(outputs["relaxed_proposal"]["first_aligned_sec"])
+            self.assertAlmostEqual(outputs["active_policy"]["first_aligned_sec"], 0.9)

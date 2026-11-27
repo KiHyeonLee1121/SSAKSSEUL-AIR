@@ -3,9 +3,8 @@ import argparse
 import json
 import logging
 import signal
-import tempfile
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,95 +15,225 @@ from time import gmtime, monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
-from mission import Mission, Profile, compare
+from mission import OBSERVATION_MAX_AGE, Alignment, Mission, Sample, compare, fixture
+from payload import CENTER, PROFILES, QUAD, Calibration, DetectionTrack, PayloadSettings
+from replay import compare_recording, open_recorder
 from runtime import Runtime
 from telemetry import mavlink_receiver, tfluna_receiver
 
 HERE = Path(__file__).resolve().parent
 CHECKPOINT = HERE.parent / "we-meet cv모델 최종.pt"
 PREVIEWS = {"rgb", "overlay", "left", "right", "depth"}
-FAULTS = {"MODE_REJECTED", "PILOT_OVERRIDE", "TARGET_STALE",
+FAULTS = {"MODE_REJECTED", "MODE_TIMEOUT", "PILOT_OVERRIDE", "TARGET_STALE",
           "RANGE_INVALID", "VIO_NOT_READY", "FC_LINK_LOST"}
 
 
 class Controller:
-    def __init__(self, runtime, profile_store=None):
+    def __init__(self, runtime, profile_store=None, recorder=None):
         self.runtime = runtime
         self.lock = Lock()
-        self.profile_store = profile_store
-        self.mission = Mission(self.load_profile())
+        self.payload = PayloadSettings(profile_store, runtime.log)
+        self.aim = self.payload.snapshot()["aim"]
+        self.mode = "DETECTION"
+        self.input_kind = "SYNTHETIC"
+        self.track = DetectionTrack()
+        self.capture_floor = 0.0
+        self.mission = Mission(self.payload.active[self.payload.selected].alignment, observer=self.observe)
         self.session_id = str(uuid4())
         self.operations = OrderedDict()
+        self.recorder = recorder
 
-    def load_profile(self):
-        if self.profile_store is None:
-            return None
-        try:
-            raw = json.loads(self.profile_store.read_text())
-            version = raw.pop("version")
-            if type(version) is not int or version < 1:
-                raise ValueError("invalid saved version")
-            return Profile(version=version - 1).update({**raw, "version": version - 1})
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.runtime.log("SIMULATION_PROFILE_LOAD_ERROR", reason=str(exc))
-            return None
+    def save_profile(self, profile, *, persist=True):
+        # Preserve the legacy endpoint; current clients save an applied version explicitly.
+        selected = self.payload.selected
+        profiles = {**self.payload.active, selected: replace(self.payload.active[selected], alignment=profile)}
+        version = self.payload.version + 1
+        if persist and self.payload.path is not None:
+            self.payload.save(profiles=profiles, version=version)
+        self.payload.active, self.payload.version = profiles, version
+        self.update_aim()
 
-    def save_profile(self, profile):
-        if self.profile_store is None:
-            return
-        path = self.profile_store
-        temporary = None
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
-                temporary = Path(file.name)
-                json.dump(asdict(profile), file, indent=2)
-                file.write("\n")
-            temporary.replace(path)
-        except OSError as exc:
-            self.runtime.log("SIMULATION_PROFILE_WRITE_ERROR", reason=str(exc))
-            raise RuntimeError("CONFIG_SAVE_FAILED") from exc
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+    def update_aim(self):
+        self.aim = self.payload.snapshot()["aim"]
+        self.track.reset()
+        self.capture_floor = monotonic()
+
+    def observe(self, index, now):
+        if self.input_kind == "SYNTHETIC":
+            original = fixture(index, now)
+            sample = replace(original, x=original.x + CENTER[0], y=original.y + CENTER[1])
+        else:
+            target = self.track.current
+            if target is None or target["captured"] < self.capture_floor:
+                return None
+            sample = Sample(target["frame_id"], target["captured"], target["target_id"], *target["center"], None)
+        x, y = self.aim["active_reference"]
+        return replace(sample, x=sample.x - x, y=sample.y - y)
+
+    def advance(self, now):
+        frame = self.runtime.preview_for("overlay", now)
+        self.track.observe(frame.metadata if frame else None, now)
+        if self.mode == "DRY_RUN" and self.input_kind == "RGB" and self.track.current is None:
+            alignment = self.mission.alignment
+            if alignment.sample is not None:
+                alignment.reset()
+                fresh = frame is not None and 0 <= now - frame.metadata["received"] <= OBSERVATION_MAX_AGE
+                alignment.reason = "NO_OBSERVATION" if fresh else "TARGET_STALE"
+        self.mission.tick(now)
 
     def tick(self):
-        previous = None
+        previous = last_recorded = None
         while not self.runtime.stop_event.wait(0.05):
+            record = None
             with self.lock:
-                self.mission.tick(monotonic())
+                now = monotonic()
+                self.advance(now)
                 state = (self.mission.state, self.mission.reason)
+                sample = self.mission.alignment.sample
+                if self.recorder and sample is not None and self.mission.operation is not None:
+                    mission_id = self.mission.operation["id"]
+                    key = (mission_id, sample.frame_id)
+                    if key != last_recorded:
+                        x, y = self.aim["active_reference"]
+                        target = self.track.current if self.input_kind == "RGB" else None
+                        record = {
+                            "session_id": self.session_id, "mission_id": mission_id,
+                            "config_version": self.payload.version, "profile_id": self.payload.selected,
+                            "input": self.input_kind, "output": "SIMULATED",
+                            "frame_id": sample.frame_id, "target_id": sample.target_id,
+                            "captured": sample.captured, "evaluated": self.mission.alignment.decided,
+                            "target_center": [x + sample.x, y + sample.y],
+                            "active_reference": [x, y], "distance_error": sample.distance_error,
+                            "bbox": target["bbox"] if target else None, "shape": target["shape"] if target else None,
+                            "calibration_id": target["calibration_id"] if target else None,
+                            "ready": self.mission.alignment.aligned, "reason": self.mission.alignment.reason,
+                        }
+                        last_recorded = key
+                if state != previous:
+                    detail = self.mission.alignment.snapshot()
+                    profile_id, version = self.payload.selected, self.payload.version
+                    reference = self.aim["active_reference"]
             if state != previous:
-                self.runtime.log("SIMULATION_STATE", state=state[0], reason=state[1])
+                self.runtime.log("SIMULATION_STATE", state=state[0], reason=state[1],
+                                 session_id=self.session_id, profile_id=profile_id, config_version=version,
+                                 active_reference=reference, alignment=detail, output="SIMULATED")
                 previous = state
+            if record:
+                self.recorder.info(json.dumps(record, allow_nan=False, separators=(",", ":")))
+
+    def alignment_snapshot(self, simulation):
+        report = simulation["alignment"]
+        report["aim"] = self.aim
+        report["bounds"] = asdict(self.mission.profile)
+        report["output"] = "SIMULATED"
+        sample = report["sample"]
+        if sample is not None:
+            x, y = self.aim["active_reference"]
+            center = (x + sample["x"], y + sample["y"])
+            report["target_center"] = center
+            if self.payload.selected == QUAD:
+                report["individual_comparison"] = [
+                    [round(center[0] - nx, 2), round(center[1] - ny, 2)]
+                    for nx, ny in self.aim["nozzles"]
+                ]
+        return report
 
     def snapshot(self):
         with self.lock:
+            now = monotonic()
+            runtime = self.runtime.snapshot(now)
             sim = self.mission.snapshot()
-        now = monotonic()
-        runtime = self.runtime.snapshot(now)
+            self.alignment_snapshot(sim)
+            payload = self.payload.snapshot()
+            mode, input_kind = self.mode, self.input_kind
+            target = self.track.current if self.runtime.detection else None
+            if target and not 0 <= now - target["captured"] <= OBSERVATION_MAX_AGE:
+                target = None
         flight = dict(runtime["sensors"].pop("flight", {}))
-        flight_connected = 0 <= now - flight.get("heartbeat_at", -10) < 3
+        heartbeat_age = now - flight["heartbeat_at"] if "heartbeat_at" in flight else None
+        flight_connected = heartbeat_age is not None and 0 <= heartbeat_age < 3
         if not flight_connected:
-            flight.pop("mode", None)
-            flight.pop("armed", None)
+            for key in ("mode", "armed", "version", "family", "landed_state"):
+                flight.pop(key, None)
+        if now - flight.get("landed_at", -10) >= 3:
+            flight.pop("landed_state", None)
         if now - flight.get("estimator_at", -10) >= 3:
             flight.pop("estimator_flags", None)
+        if now - flight.get("battery_at", -10) >= 3:
+            flight.pop("battery_voltage_v", None)
         range_status = runtime["sensors"].pop("range", {})
-        range_valid = bool(range_status.get("valid")) and now - range_status["received"] < 0.5
+        range_valid = bool(range_status.get("valid")) and 0 <= now - range_status["received"] < 0.5
+        reasons = ["LIVE_OUTPUT_DISABLED", "CALIBRATION_NOT_VERIFIED", "PAYLOAD_FIT_UNVERIFIED"]
+        if mode == "DRY_RUN":
+            reasons.append("DRY_RUN_OUTPUT_BLOCKED")
+        if not payload["mount_confirmed"]:
+            reasons.append("PROFILE_NOT_CONFIRMED")
+        if payload["selected_profile"] == QUAD:
+            reasons.append("COMMON_VALVE_NO_INDIVIDUAL_CONTROL")
+        if target and not target["valid"]:
+            reasons.append("TARGET_SHAPE_UNCERTAIN")
         return {
             "session_id": self.session_id,
-            "runtime": runtime,
-            "simulation": sim,
+            "operating_mode": mode, "dry_run_input": input_kind, "live_available": False,
+            "runtime": runtime, "simulation": sim, "payload": payload, "target": target,
             "flight": {**flight, "mode": flight.get("mode"), "connected": flight_connected,
+                       "heartbeat_age_ms": round(heartbeat_age * 1000) if heartbeat_age is not None else None,
                        "authority": "READ_ONLY" if flight_connected else "UNAVAILABLE"},
             "vio": {"valid": False, "reason": "NOT_VERIFIED"},
+            "navigation_health": {"ready": False, "reasons": ["VIO_NOT_READY"] +
+                                  ([] if flight_connected else ["FC_LINK_LOST"]) +
+                                  ([] if range_valid else ["RANGE_INVALID"])},
             "range": {**range_status, "valid": range_valid,
-                      "meters": range_status.get("meters") if range_valid else None},
+                      "meters": range_status.get("meters") if range_valid else None,
+                      "age_ms": round((now - range_status["received"]) * 1000) if "received" in range_status else None},
             "spray": {"permitted": False, "active": False},
+            "payload_work": {"compatibility": "UNVERIFIED", "physical_state": "UNKNOWN",
+                             "reasons": reasons, "pump": "MANUAL_UNVERIFIED",
+                             "followup_candidate": bool(payload["selected_profile"] == QUAD and target
+                                                        and target["valid"] and target["shape"] == "VERTICAL")},
         }
+
+    def settings_guard(self, now):
+        if self.mission.owner is not None:
+            raise RuntimeError("MISSION_ACTIVE")
+        flight = self.runtime.sensor_status("flight")
+        if flight.get("armed") or flight.get("landed_state") in (2, 3, 4):
+            raise RuntimeError("FLIGHT_CONFIG_LOCKED")
+        if flight and not 0 <= now - flight.get("heartbeat_at", -10) < 3:
+            raise RuntimeError("FLIGHT_CONFIG_LOCKED")
+
+    def calibration(self, action, data, now):
+        if action in ("apply", "save"):
+            self.settings_guard(now)
+            self.payload.check_version(data.get("version"))
+        if action == "save":
+            if set(data) != {"version"}:
+                raise ValueError("CONFIG_FIELDS_INVALID")
+            self.payload.save()
+            self.runtime.log("CALIBRATION_SAVED", session_id=self.session_id, version=self.payload.version,
+                             profile_id=self.payload.selected)
+            return self.payload.snapshot()
+        profile_id = data.pop("profile_id", None)
+        if profile_id not in PROFILES:
+            raise ValueError("PAYLOAD_PROFILE_INVALID")
+        confirmed = data.pop("mount_confirmed", False)
+        data.pop("version", None)
+        if type(confirmed) is not bool:
+            raise ValueError("MOUNT_CONFIRMATION_INVALID")
+        current = self.payload.active[profile_id]
+        proposed = Calibration.parse(profile_id, data, current.alignment)
+        if action == "preview":
+            return proposed.aim(profile_id, self.payload.version)
+        self.payload.active[profile_id] = proposed
+        self.payload.selected = profile_id
+        self.payload.confirmed = confirmed
+        self.payload.version += 1
+        self.update_aim()
+        self.mission.profile = proposed.alignment
+        self.mission.alignment = Alignment(self.mission.profile)
+        self.runtime.log("CALIBRATION_APPLIED", session_id=self.session_id, version=self.payload.version,
+                         profile_id=profile_id, confirmed=confirmed, aim=self.aim)
+        return self.payload.snapshot()
 
     @staticmethod
     def uuid(value):
@@ -116,23 +245,52 @@ class Controller:
     def command(self, path, payload):
         with self.lock:
             now = monotonic()
-            self.mission.tick(now)
+            self.advance(now)
             if payload.get("session_id") != self.session_id:
                 raise RuntimeError("SESSION_STALE")
+            if path == "/api/v1/mode":
+                mode, input_kind = payload.get("mode"), payload.get("input", "SYNTHETIC")
+                if mode == "LIVE":
+                    raise RuntimeError("LIVE_OUTPUT_DISABLED")
+                if mode not in ("DETECTION", "DRY_RUN") or input_kind not in ("SYNTHETIC", "RGB"):
+                    raise ValueError("OPERATING_MODE_INVALID")
+                if (mode, input_kind) != (self.mode, self.input_kind):
+                    self.mission.release(now, "MODE_CHANGED")
+                    self.mission.fault = None
+                    self.mode, self.input_kind = mode, input_kind
+                    self.track.reset()
+                    self.capture_floor = now
+                    self.runtime.log("OPERATING_MODE_CHANGED", session_id=self.session_id, mode=mode, input=input_kind)
+                return 200, {"mode": self.mode, "input": self.input_kind, "live_available": False}
+            if path in ("/api/v1/calibration/nozzle/preview", "/api/v1/calibration/nozzle/apply",
+                        "/api/v1/calibration/nozzle/save"):
+                settings = {key: value for key, value in payload.items() if key != "session_id"}
+                return 200, self.calibration(path.rsplit("/", 1)[1], settings, now)
             if path == "/api/v1/config/alignment":
-                changes = {key: value for key, value in payload.items() if key != "session_id"}
-                profile = self.mission.configure(changes, self.save_profile)
+                self.settings_guard(now)
+                changes = {key: value for key, value in payload.items()
+                           if key not in ("session_id", "config_version")}
+                # The earlier endpoint used just the alignment version. New clients include
+                # the global version so a profile switch cannot apply a stale edit.
+                if "config_version" in payload:
+                    self.payload.check_version(payload["config_version"])
+                elif self.payload.selected != PROFILES[0] or self.payload.version != self.mission.profile.version:
+                    raise RuntimeError("CONFIG_VERSION_MISMATCH")
+                profile = self.mission.configure(changes, lambda value: self.save_profile(
+                    value, persist="config_version" not in payload))
                 self.runtime.log("SIMULATION_PROFILE_UPDATED", version=profile["version"])
                 return 200, profile
             if path == "/api/v1/simulation/heartbeat":
                 self.mission.heartbeat(self.uuid(payload.get("client_id")), now)
                 return 200, {"ok": True}
             if path == "/api/v1/simulation/fault":
+                if self.mode != "DRY_RUN":
+                    raise RuntimeError("DRY_RUN_REQUIRED")
                 fault = payload.get("fault")
                 if fault is not None and (not isinstance(fault, str) or fault not in FAULTS):
                     raise ValueError("INVALID_SIMULATION_FAULT")
                 self.mission.fault = fault
-                if fault == "MODE_REJECTED" and self.mission.mode == "SIMULATED_EXTERNAL":
+                if fault in ("MODE_REJECTED", "MODE_TIMEOUT") and self.mission.mode == "SIMULATED_EXTERNAL":
                     self.mission.release(now, fault, fault=True)
                 self.mission.tick(now)
                 self.runtime.log("SIMULATION_FAULT_SET", reason=fault)
@@ -152,15 +310,20 @@ class Controller:
             op = {"id": request_id, "client_id": client_id,
                   "action": action, "status": "APPROVED", "reason": "APPLIED"}
             if action == "mission/enable":
+                if self.mode != "DRY_RUN":
+                    raise RuntimeError("DRY_RUN_REQUIRED")
                 if not self.runtime.detection:
                     raise RuntimeError("DETECTION_DISABLED")
                 self.mission.request(client_id, op, now)
+                self.capture_floor = now
                 self.mission.tick(now)
             elif action == "mission/disable":
                 self.mission.release(now)
             else:
                 enable = action == "detection/enable"
                 self.runtime.set_detection(enable)
+                if not enable:
+                    self.track.reset()
                 if not enable and self.mission.owner:
                     self.mission.release(now, "DETECTION_OFF")
             self.runtime.log("OPERATOR_REQUEST", action=action, request_id=request_id)
@@ -209,7 +372,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                pass
+                return False
+        return True
 
     def json(self, status, payload):
         self.respond(status, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode(),
@@ -245,8 +409,20 @@ class Handler(BaseHTTPRequestHandler):
             with self.controller.lock:
                 profile = asdict(self.controller.mission.profile)
             return self.json(200, profile)
+        if path in ("/api/v1/payload/profiles", "/api/v1/calibration/nozzle"):
+            with self.controller.lock:
+                payload = self.controller.payload.snapshot()
+            return self.json(200, payload)
+        if path == "/api/v1/hardware/status":
+            snapshot = self.controller.snapshot()
+            keys = ("flight", "vio", "range", "payload_work")
+            return self.json(200, {**{key: snapshot[key] for key in keys},
+                                   "sensors": snapshot["runtime"]["sensors"]})
         if path == "/api/v1/simulation/comparison":
-            return self.json(200, compare())
+            with self.controller.lock:
+                results = compare(profile=self.controller.mission.profile,
+                                  reference=self.controller.aim["active_reference"])
+            return self.json(200, results)
         if path.startswith("/api/v1/operations/"):
             request_id = path.rsplit("/", 1)[-1]
             with self.controller.lock:
@@ -262,7 +438,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(400, {"error": "INVALID_FRAME_ID"})
             preview = self.controller.runtime.preview_for(name, monotonic(), frame_id) if name in PREVIEWS else None
             if preview:
-                return self.respond(200, preview.jpeg, "image/jpeg", {"X-Frame-Id": preview.metadata["id"]})
+                sent = self.respond(200, preview.jpeg, "image/jpeg", {"X-Frame-Id": preview.metadata["id"]})
+                if sent:
+                    self.controller.runtime.delivered(name, preview.metadata, monotonic())
+                return
         return self.json(404, {"error": "NOT_FOUND"})
 
     def mutate(self, method):
@@ -301,17 +480,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default="oak", metavar="oak|FILE", help="OAK (default), image or video replay")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--profile-store", type=Path, help="Persist the simulation alignment profile")
+    parser.add_argument("--profile-store", type=Path, help="Persist the simulation calibration and alignment profiles")
     parser.add_argument("--log-file", type=Path, help="Write bounded operator and diagnostic event logs")
     parser.add_argument("--mavlink-port", type=int, help="Receive forwarded MAVLink UDP HEARTBEAT on loopback")
     parser.add_argument("--mavlink-system", type=int, default=1)
     parser.add_argument("--tf-luna", metavar="TTY", help="Read a configured TF-Luna serial device")
     parser.add_argument("--tf-baud", type=int, default=115200)
     parser.add_argument("--tf-checksum", action="store_true", help="Require TF-Luna checksum when enabled on sensor")
-    parser.add_argument("--compare", action="store_true", help="Run the synthetic alignment comparison and exit")
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument("--compare", action="store_true", help="Run the synthetic alignment comparison and exit")
+    offline.add_argument("--replay-observations", type=Path, help="Compare policies on a JSONL observation segment and exit")
+    parser.add_argument("--record-observations", type=Path, help="Opt in to bounded Dry Run geometry logs without images")
     args = parser.parse_args()
-    if args.compare:
-        print(json.dumps(compare(), indent=2))
+    if args.compare or args.replay_observations:
+        settings = PayloadSettings(args.profile_store, lambda event, **detail: logging.warning("%s %s", event, detail))
+        profile = settings.active[settings.selected].alignment
+        reference = settings.snapshot()["aim"]["active_reference"]
+        try:
+            result = compare_recording(args.replay_observations, profile, reference) if args.replay_observations else compare(
+                profile=profile, reference=reference)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Invalid observation recording: {exc}")
+        print(json.dumps(result, indent=2))
         return
     if args.source != "oak" and not Path(args.source).is_file():
         parser.error(f"Source file does not exist: {args.source}")
@@ -335,8 +525,14 @@ def main():
         handlers.append(RotatingFileHandler(args.log_file, maxBytes=2_000_000, backupCount=2, encoding="utf-8"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s UTC %(levelname)s %(message)s",
                         handlers=handlers)
+    recorder = recorder_handler = None
+    if args.record_observations:
+        if any(path is not None and path.resolve() == args.record_observations.resolve()
+               for path in (args.profile_store, args.log_file, CHECKPOINT)):
+            parser.error("--record-observations requires its own file")
+        recorder, recorder_handler = open_recorder(args.record_observations)
     runtime = Runtime(args.source, CHECKPOINT)
-    controller = Controller(runtime, args.profile_store)
+    controller = Controller(runtime, args.profile_store, recorder)
     with HTTPServer(args.port, controller) as server:
         checkpoint_hash = None
         if CHECKPOINT.is_file():
@@ -359,6 +555,8 @@ def main():
         finally:
             runtime.close()
             monitor.join(timeout=1)
+            if recorder_handler:
+                recorder_handler.close()
 
 
 if __name__ == "__main__":
