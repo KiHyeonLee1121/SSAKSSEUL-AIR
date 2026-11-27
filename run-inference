@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    printf 'Usage: %s IMAGE_OR_VIDEO [OUTPUT_DIRECTORY]\n' "$0" >&2
+    exit 2
+fi
+
+project=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+exec "$HOME/.venvs/we-meet-inference/bin/jetson-python" - \
+    "$project/we-meet cv모델 최종.pt" "$1" "${2:-$project/inference-results}" <<'PY'
+import sys
+from pathlib import Path
+
+from ultralytics import YOLO
+
+model_path, source_path, output_path = map(Path, sys.argv[1:])
+if not source_path.is_file():
+    raise SystemExit(f"Image or video file not found: {source_path}")
+
+model = YOLO(str(model_path))
+for result in model.predict(
+    source=str(source_path.resolve()),
+    device=0,
+    imgsz=640,
+    save=True,
+    project=str(output_path.resolve()),
+    name="predict",
+    stream=True,
+):
+    pass
+PY

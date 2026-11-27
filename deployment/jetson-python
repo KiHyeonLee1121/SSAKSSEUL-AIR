@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+runtime="$bin/../jetson-runtime"
+export LD_LIBRARY_PATH="$runtime/usr/local/cuda-12.6/targets/aarch64-linux/lib:$runtime/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$bin/python" "$@"

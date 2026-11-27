@@ -1,0 +1,95 @@
+We Meet AI 드론 스테이션
+Jetson 운영 및 검증 기록 · 2026-11-26
+
+접속과 실행
+
+Jetson 브라우저에서 http://127.0.0.1:8765/ 를 연다.
+we-meet-dashboard.service는 we_meet의 systemd 사용자 세션에서 자동 시작한다.
+OAK 입력을 기본으로 사용한다. 카메라가 없으면 대시보드에 상태를 표시하면서 재탐색한다.
+노트북에서는 기존 SSH 접속 정보를 사용하여 Jetson의 8765 포트를 전달한다.
+
+  ssh -N -L 8765:127.0.0.1:8765 we_meet@JETSON_IP
+
+터널을 열고 노트북에서 http://127.0.0.1:8765/ 를 연다. JETSON_IP는 실제 LAN 주소다.
+8765가 노트북에서 이미 사용 중이면 위 명령의 첫 번째 8765만 다른 포트로 바꾼다.
+
+  systemctl --user status we-meet-dashboard.service
+  systemctl --user restart we-meet-dashboard.service
+  systemctl --user stop we-meet-dashboard.service
+  systemctl --user start we-meet-dashboard.service
+  systemctl --user disable --now we-meet-dashboard.service
+
+로그는 ~/.local/state/we-meet/dashboard.log에 저장된다.
+모의 정렬 설정은 ~/.config/we-meet/alignment.json에 저장된다.
+사용자 서비스 경로는 ~/.config/systemd/user/we-meet-dashboard.service다.
+서비스를 거치지 않는 실행은 별도 포트를 사용한다.
+
+  cd "$HOME/Desktop/we-meet-project -context"
+  ./run-dashboard --source "/경로/오염물 테스트 영상.mp4" --port 8766
+  ./run-dashboard --compare
+
+노트북에서 파일 재생용 8766에 접속하려면 SSH 포트 전달도 8766으로 맞춘다.
+기존 결과 이미지 저장 도구는 ./run-inference로 계속 실행할 수 있다.
+
+화면 동작
+
+• RGB 원본, 같은 프레임의 탐지 오버레이, 좌우 흑백, 스테레오 깊이를 선택할 수 있다.
+  탐지 켜기/끄기는 GPU 추론을 제어한다. 프레임이 없으면 입력 대기로 표시한다.
+• 모의 임무 시작은 합성 관측과 모의 FC 모드를 사용한다. 모의 모드 응답을 확인한 뒤 정렬 상태를 표시한다.
+  모의 임무 해제, 탐지 OFF, 조종자 우선권, 관측 손실 또는 브라우저 세션 만료 시 모의 제어권을 반납한다.
+• 정렬 설정은 640×480 모의 기준 좌표다. 진입·해제 범위, 10개 중 7개 판정 또는 연속 유지를 선택한다.
+  설정 버전과 입력 범위를 확인하고, 모의 임무를 해제한 상태에서 변경할 수 있다.
+• 실제 Pixhawk 표시는 선택적인 수신 전용 MAVLink 상태다. 모의 FC 모드는 그 아래 별도 카드에 표시된다.
+
+연결 확인 후 사용할 수신 옵션
+
+• OAK-D Lite는 기본 OAK 모드에서 감지한다. RGB, 좌우 Mono, Stereo Depth와,
+  장치가 보고하는 경우 IMU를 한 프로세스에서 연다. Depth의 RGB 좌표 정렬은 아직 검증 대상이다.
+• 기존 MAVLink 라우터가 Jetson의 승인된 로컬 UDP 포트에 텔레메트리를 전달하는 경우에만
+  --mavlink-port PORT --mavlink-system SYSID로 모니터를 시작할 수 있다.
+  HEARTBEAT로 FC 모드/연결 상태를 표시한다. 버전 및 EKF 플래그는 해당 메시지가 수신될 때 표시한다.
+• TF-Luna가 9바이트·cm UART 스트림을 내보내며 포트가 비어 있는 경우에만
+  --tf-luna /dev/serial/by-id/DEVICE --tf-baud 115200 옵션을 사용한다.
+  실제 보레이트와 체크섬 설정을 먼저 확인한다. 센서의 출력 체크섬이 켜져 있으면 --tf-checksum을 붙인다.
+
+변경 및 환경
+
+• run-dashboard가 기존 ~/.venvs/we-meet-inference의 jetson-python을 사용한다.
+  Jetson Linux 36.5.0, Ubuntu 22.04, ARM64, Python 3.10.12.
+  PyTorch 2.10.0, CUDA 12.6, cuDNN 9.3, Ultralytics 8.4.218.
+  기존 환경에 DepthAI 2.32.0.0, pymavlink 2.4.50, pyserial 3.5를 추가했다.
+• 모델은 we-meet cv모델 최종.pt, YOLO11s 세그멘테이션, imgsz=640.
+  OpenCV BGR 이미지에 Ultralytics의 기존 전처리를 사용하며, BBox는 원본 이미지 좌표로 표시한다.
+  클래스는 surface_attached, biological, corrosion이다.
+  SHA256 7a127267c96cc2eb0b3f7b752f3f2c6a60bef19677fea36d3d61b3fc8aa465cb
+• dashboard/app.py는 로컬 웹 서버와 상태 API, runtime.py는 영상과 GPU 추론을 담당한다.
+  camera.py는 OAK 캡처, telemetry.py는 수신 전용 센서 입력, mission.py는 모의 임무와 정렬 판정을 맡는다.
+  dashboard/web은 브라우저 화면, dashboard/tests는 회귀 시험이다.
+• 별도 프런트엔드 빌드와 외부 호스팅 없이 Jetson에서 제공한다. 노트북 접근은 SSH를 사용한다.
+  실기체 쓰기 경로, VIO 추정 및 펌프·밸브 구동은 현장 통합 범위에 남아 있다.
+
+확인 결과
+
+• Jetson GPU에서 정지 이미지와 640×360, 10 FPS 파일 재생을 검증했다.
+  이 파일 재생 시험의 수신 10.0 FPS, 추론 결과 1.1 FPS, 추론 p95 317.5 ms였다.
+  짧은 샘플 시험 값이며 실제 OAK 동시 스트림 부하, 오염물 검출 정확도, 지속 온도는 미검증이다.
+• Chromium에서 원본·오버레이, 탐지 ON/OFF, 모의 정렬, 조종자 우선 해제, 설정 변경,
+  데스크톱 및 모바일 표시를 확인했다. 브라우저 네트워크가 끊기면 조작을 막고,
+  8초 세션 만료 후 모의 제어권이 해제되며 재접속 시 실제 상태가 표시되는 것도 확인했다.
+• 자동 시험 16개 통과. 중복 요청·오래된 세션·설정 오류·오래된 프레임·대상 변경을 포함한다.
+  서비스 재시작 후 새 세션, GPU 준비, 모의 임무 STANDBY와 분사 차단을 확인했다.
+• 동일 합성 22프레임이 엄격 예시에서 2.0초, 완화 제안에서 1.0초에 정렬 조건을 충족했다.
+  엄격값은 비교용 예시다. 기존 비행 로그와 현장 수치 비교는 남아 있다.
+• 모의 UDP에서 ArduPilot LOITER 수신과 무송신을, 가상 시리얼에서 TF-Luna 1.25 m 표시를 확인했다.
+  연결된 실제 OAK/Pixhawk/TF-Luna는 확인되지 않았다. OAK 파이프라인은 하드웨어 없이 노드 구성만 점검했다.
+• 실제 센서 시각 동기화·보정, VIO, QGC 라우팅, 펌웨어 버전, 제어 모드·failsafe 및 진동 시험은 미검증이다.
+
+회귀 시험
+
+  cd "$HOME/Desktop/we-meet-project -context/dashboard"
+  "$HOME/.venvs/we-meet-inference/bin/jetson-python" -m unittest discover -s tests -v
+
+장치 API 근거
+
+Luxonis DepthAI v2 API — https://oak-web.readthedocs.io/en/stable/references/python/
+Benewake TF-Luna 사용자 매뉴얼 — https://ai.benewake.com/en/resources/technical-documents/tf-luna-user-manual/

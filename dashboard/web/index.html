@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>We Meet · AI 드론 스테이션</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div><span class="brand">WE MEET</span><h1>AI 드론 스테이션</h1></div>
+      <div id="connection" class="badge" role="status" data-tone="neutral">연결 확인 중</div>
+    </header>
+
+    <section class="overview" aria-label="시스템 상태">
+      <div><span>영상 소스</span><strong id="source">확인 중</strong></div>
+      <div><span>세그멘테이션 모델</span><strong id="model">확인 중</strong></div>
+      <div><span>Pixhawk</span><strong id="flight">확인 중</strong></div>
+      <div><span>VIO / 거리</span><strong id="sensors">확인 중</strong></div>
+    </section>
+
+    <div class="workspace">
+      <section class="card video-card" aria-labelledby="video-title">
+        <div class="panel-head">
+          <h2 id="video-title">카메라 및 탐지 영상</h2>
+          <div id="input" class="badge" data-tone="neutral">준비 중</div>
+        </div>
+        <div class="tabs" role="group" aria-label="영상 선택">
+          <button type="button" data-view="rgb" aria-pressed="true">RGB 원본</button>
+          <button type="button" data-view="overlay" aria-pressed="false">탐지 오버레이</button>
+          <button type="button" data-view="left" aria-pressed="false">좌측 흑백</button>
+          <button type="button" data-view="right" aria-pressed="false">우측 흑백</button>
+          <button type="button" data-view="depth" aria-pressed="false">스테레오 깊이</button>
+        </div>
+        <div class="viewport">
+          <img id="preview" hidden alt="선택한 입력 영상">
+          <div id="empty" class="placeholder">프레임 대기 중</div>
+        </div>
+        <div class="frame-meta" id="frame-meta">—</div>
+        <ul id="objects" class="objects" aria-label="탐지 결과"></ul>
+      </section>
+
+      <aside class="controls">
+        <section class="card" aria-labelledby="detection-title">
+          <div class="panel-head">
+            <h2 id="detection-title">AI 탐지</h2>
+            <span id="detection" class="badge" data-tone="neutral">확인 중</span>
+          </div>
+          <div class="button-row">
+            <button type="button" class="primary" id="detect-on" disabled>탐지 켜기</button>
+            <button type="button" id="detect-off" disabled>탐지 끄기</button>
+          </div>
+          <p class="hint" id="model-error" hidden></p>
+        </section>
+
+        <section class="card simulation" aria-labelledby="mission-title">
+          <div class="panel-head">
+            <h2 id="mission-title">모의 임무</h2>
+            <span class="badge" data-tone="sim">SIMULATION</span>
+          </div>
+          <dl class="facts">
+            <dt>상태</dt><dd id="mission">대기</dd>
+            <dt>모의 FC 모드</dt><dd id="mode">—</dd>
+            <dt>분사</dt><dd id="spray">차단</dd>
+          </dl>
+          <p class="hint" id="reason">상태 확인 중</p>
+          <div class="button-row">
+            <button type="button" class="primary" id="mission-on" disabled>모의 임무 시작</button>
+            <button type="button" id="mission-off" disabled>모의 임무 해제</button>
+          </div>
+          <label class="fault-label" for="fault">시험 상황</label>
+          <select id="fault" disabled>
+            <option value="">정상</option>
+            <option value="MODE_REJECTED">모의 FC 모드 거절</option>
+            <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
+            <option value="TARGET_STALE">대상 유실</option>
+            <option value="RANGE_INVALID">거리값 무효</option>
+            <option value="VIO_NOT_READY">VIO 유실</option>
+            <option value="FC_LINK_LOST">FC 링크 끊김</option>
+          </select>
+        </section>
+      </aside>
+    </div>
+
+    <div class="lower">
+      <section class="card simulation" aria-labelledby="alignment-title">
+        <div class="panel-head">
+          <h2 id="alignment-title">정렬 시뮬레이션</h2>
+          <span class="badge" data-tone="sim">SIMULATION</span>
+        </div>
+        <div class="alignment-grid">
+          <div>
+            <canvas id="alignment" width="640" height="480" aria-label="모의 대상 위치, 정렬 진입과 해제 영역"></canvas>
+            <p id="alignment-info" class="hint">모의 대상 대기 중</p>
+            <p id="comparison" class="hint"></p>
+          </div>
+          <form id="profile">
+            <div class="form-row"><label for="enter-x">진입 X ±px</label><input id="enter-x" type="number" min="1" max="320" required></div>
+            <div class="form-row"><label for="enter-y">진입 Y ±px</label><input id="enter-y" type="number" min="1" max="240" required></div>
+            <div class="form-row"><label for="exit-x">해제 X ±px</label><input id="exit-x" type="number" min="1" max="320" required></div>
+            <div class="form-row"><label for="exit-y">해제 Y ±px</label><input id="exit-y" type="number" min="1" max="240" required></div>
+            <label for="method">판정 방식</label>
+            <select id="method">
+              <option value="rolling_majority">최근 10개 중 7개 충족</option>
+              <option value="continuous_duration">연속 유지</option>
+            </select>
+            <div class="form-row"><label for="hold">유지 시간 초</label><input id="hold" type="number" min="0.1" max="3" step="0.01" required></div>
+            <button id="save" type="submit" disabled>설정 적용</button>
+            <p class="hint" id="version">—</p>
+          </form>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="diagnostic-title">
+        <div class="panel-head"><h2 id="diagnostic-title">센서 및 처리 로그</h2></div>
+        <div class="metric-strip">
+          <div><span>RGB</span><strong id="capture-fps">—</strong></div>
+          <div><span>추론</span><strong id="inference-fps">—</strong></div>
+          <div><span>추론 p95</span><strong id="p95">—</strong></div>
+        </div>
+        <p id="quality" class="hint">—</p>
+        <p id="camera" class="hint">—</p>
+        <ul class="events" id="events" aria-label="최근 시스템 이벤트"></ul>
+      </section>
+    </div>
+    <p id="feedback" role="status" class="feedback" hidden></p>
+  </main>
+</body>
+</html>
