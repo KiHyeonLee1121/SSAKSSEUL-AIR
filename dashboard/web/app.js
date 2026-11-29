@@ -562,7 +562,9 @@ function render(next) {
     runtime.input === "CONNECTING" ? "neutral" : "bad");
   set("mission", label(simulation.state));
   set("mode", simulation.mode === "SIMULATED_EXTERNAL" ? "외부 제어 (모의)" : "수동 (모의)");
-  set("reason", label(simulation.reason));
+  set("reason", next.operating_mode === "DETECTION" && simulation.reason === "WAITING_FOR_REQUEST"
+    ? "Dry Run을 선택하면 모의 임무를 시작할 수 있습니다."
+    : label(simulation.reason));
   set("spray", spray.permitted ? "허용" : "차단");
   badge("run-badge", next.operating_mode === "DRY_RUN" ? "Dry Run" : "Detection",
     next.operating_mode === "DRY_RUN" ? "sim" : "neutral");

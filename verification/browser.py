@@ -37,6 +37,16 @@ def eventually(expression, timeout=10):
 def input_value(id, value, event="input"):
     js(f"""document.getElementById('{id}').value = {json.dumps(value)};
            document.getElementById('{id}').dispatchEvent(new Event('{event}', {{bubbles:true}}));""")
+def hover_control(selector, transform):
+    element = f"document.querySelector({json.dumps(selector)})"
+    x, y = js(f"""(() => {{
+        const control = {element};
+        control.scrollIntoView({{block: "center"}});
+        const {{left, top, width, height}} = control.getBoundingClientRect();
+        return [left + width / 2, top + height / 2];
+    }})()""")
+    cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    eventually(f"{element}.matches(':hover') && ({transform})")
 cdp("Runtime.enable")
 cdp("Network.enable")
 cdp("Emulation.setDeviceMetricsOverride", width=1365, height=900, deviceScaleFactor=1, mobile=False)
@@ -56,10 +66,17 @@ eventually("getComputedStyle(document.querySelector('[data-view=overlay]')).back
 eventually("new DOMMatrix(getComputedStyle(document.querySelector('[data-view=overlay]')).transform).a > 1.04")
 cdp("Input.dispatchMouseEvent", type="mouseMoved", x=1, y=1)
 assert js("snapshot.operating_mode === 'DETECTION' && document.querySelector('#mission-on').disabled")
+hover_control("#operating-mode", "new DOMMatrix(getComputedStyle($('operating-mode')).transform).a > 1.01")
+hover_control("#mission-on", "getComputedStyle($('mission-on')).cursor === 'not-allowed' && getComputedStyle($('mission-on')).transform === 'none'")
 assert js("snapshot.payload.aim.nozzles.length === 1 && document.querySelector('#spacing-row').hidden")
 assert js("!document.querySelector('#nozzle-panel').open && document.querySelector('#detect-toggle').ariaChecked === 'true'")
+hover_control("#nozzle-panel summary", "new DOMMatrix(getComputedStyle(document.querySelector('#nozzle-panel summary')).transform).a > 1.01")
 js("document.querySelector('#nozzle-panel summary').click()")
 eventually("document.querySelector('#nozzle-panel').open")
+hover_control("#offset-x", "new DOMMatrix(getComputedStyle($('offset-x')).transform).a > 1.01")
+js("$('offset-x').focus()")
+eventually("document.activeElement === $('offset-x') && getComputedStyle($('offset-x')).boxShadow !== 'none'")
+js("$('offset-x').blur()")
 input_value("nozzle-profile", "quad_nozzle_linear", "change")
 input_value("offset-x", 40)
 input_value("offset-y", 80)
@@ -82,8 +99,10 @@ js("document.querySelector('#save-nozzle').click()")
 eventually("snapshot.payload.saved?.selected_profile === 'quad_nozzle_linear' && !busy")
 input_value("operating-mode", "DRY_RUN", "change")
 eventually("snapshot.operating_mode === 'DRY_RUN' && !document.querySelector('#mission-on').disabled")
+hover_control("#mission-on", "new DOMMatrix(getComputedStyle($('mission-on')).transform).a > 1.04")
 js("document.querySelector('#mission-on').click()")
 eventually("snapshot.simulation.alignment.sample && !snapshot.spray.permitted")
+hover_control("#mission-off", "new DOMMatrix(getComputedStyle($('mission-off')).transform).a > 1.04")
 assert js("""const report = snapshot.simulation.alignment;
              report.target_center.every((v,i) => v === report.aim.active_reference[i] + [report.sample.x,report.sample.y][i]);""")
 assert js("snapshot.simulation.alignment.individual_comparison.length === 4")
