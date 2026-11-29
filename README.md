@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/ssaksseul-air-logo.jpg" alt="SSAKSSEUL AIR" width="560">
+</p>
+
 # WE-MEET AI 드론 대시보드
 
 Jetson에서 오염물 세그멘테이션과 영상 확인을 수행하는 대시보드입니다. **영상촬영** 모드에서도 기존 카메라 영상과 탐지 오버레이를 볼 수 있습니다. 모드를 전환하면 진행 중인 Dry Run 임무가 해제되고 서버가 새 임무 요청을 차단합니다. AI 탐지 스위치는 운용 모드와 별도로 동작합니다.
