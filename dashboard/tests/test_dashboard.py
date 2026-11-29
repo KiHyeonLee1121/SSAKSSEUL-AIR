@@ -19,7 +19,7 @@ from camera import build_pipeline
 from mission import Alignment, Mission, Profile, Sample, compare
 from payload import Calibration, DetectionTrack, QUAD, SINGLE, bbox_details
 from replay import compare_recording
-from runtime import Preview, Runtime
+from runtime import Preview, Runtime, mask_centers
 from telemetry import TFLunaDecoder, mavlink_receiver
 
 
@@ -131,6 +131,23 @@ class MissionTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
+    def test_mask_center_weights_pixels_and_excludes_padding(self):
+        from ultralytics.engine.results import Masks
+
+        masks = np.zeros((2, 8, 8), dtype=np.uint8)
+        masks[0, 2, 1] = masks[0, 3, 1] = masks[0, 3, 2] = 1
+        masks[:, 0, 7] = 1
+        self.assertEqual(mask_centers(Masks(masks, (4, 8))), [[1.8, 1.2], None])
+        self.assertEqual(mask_centers(None), [])
+
+    def test_box_local_mask_center_includes_crop_offset(self):
+        from ultralytics.engine.results import Masks
+
+        pixels = np.array([[[1, 1], [1, 0]]], dtype=np.uint8)
+        rois = np.array([[4, 3, 6, 5, 0, 0]])
+        mask = Masks((rois, [pixels], (8, 8)), (4, 8))
+        self.assertEqual(mask_centers(mask), [[4.8, 1.8]])
+
     def test_camera_nodes_build_with_and_without_imu(self):
         sock = depthai.CameraBoardSocket
         pipeline, streams = build_pipeline(depthai, {sock.CAM_A}, None)
@@ -260,6 +277,42 @@ class APITests(unittest.TestCase):
         request["request_id"] = str(uuid4())
         self.assertEqual(self.fetch("mission/enable", "POST", request),
                          (409, {"error": "DETECTION_DISABLED"}))
+
+    def test_video_capture_keeps_overlay_and_cancels_simulated_control(self):
+        self.dry_run()
+        self.assertEqual(self.fetch("mission/enable", "POST", self.command)[0], 202)
+        self.controller.advance(monotonic() + 0.8)
+        self.assertEqual(self.fetch("status")[1]["simulation"]["mode"], "SIMULATED_EXTERNAL")
+
+        received = monotonic()
+        frame = {"id": 17, "received": received, "width": 640, "height": 360,
+                 "detections": [{"bbox": [350, 200, 370, 280], "class_id": 1, "confidence": 0.9}]}
+        self.runtime.store_preview("overlay", Preview(frame, b"overlay"))
+        self.runtime.sensor("flight", {"heartbeat_at": received, "mode": "MANUAL", "armed": True})
+        self.assertEqual(self.fetch("mode", "POST", {**self.command, "mode": "VIDEO_CAPTURE"})[0], 200)
+        with urlopen(self.address + "/api/v1/video/overlay?id=17", timeout=2) as response:
+            self.assertEqual(response.headers["X-Frame-Id"], "17")
+            self.assertEqual(response.read(), b"overlay")
+
+        _, state = self.fetch("status")
+        self.assertEqual(state["operating_mode"], "VIDEO_CAPTURE")
+        self.assertTrue(state["runtime"]["detection_enabled"])
+        self.assertEqual(state["runtime"]["previews"]["overlay"]["detections"], frame["detections"])
+        self.assertEqual(state["ai_flight_control"],
+                         {"enabled": False, "reason": "VIDEO_CAPTURE_OUTPUT_BLOCKED"})
+        self.assertEqual(state["flight"]["authority"], "READ_ONLY")
+        self.assertFalse(state["spray"]["permitted"])
+        self.assertEqual(state["simulation"]["state"], "STANDBY")
+        self.assertIsNone(state["simulation"]["alignment"]["sample"])
+        self.assertIsNone(self.controller.mission.owner)
+        self.assertEqual(self.fetch("simulation/heartbeat", "POST", self.command), (200, {"ok": True}))
+        for request in (self.command, {**self.command, "request_id": str(uuid4())}):
+            self.assertEqual(self.fetch("mission/enable", "POST", request),
+                             (409, {"error": "VIDEO_CAPTURE_OUTPUT_BLOCKED"}))
+        self.assertEqual(self.fetch("mode", "POST", {**self.command, "mode": "LIVE"}),
+                         (409, {"error": "LIVE_OUTPUT_DISABLED"}))
+        self.dry_run()
+        self.assertEqual(self.fetch("status")[1]["simulation"]["state"], "STANDBY")
 
     def test_preview_apply_conflict_and_separate_mount_confirmation(self):
         path = "calibration/nozzle/"

@@ -19,6 +19,36 @@ class Preview:
     jpeg: bytes
 
 
+def mask_centers(masks):
+    """Return the pixel-area center of each mask in the original frame."""
+    if masks is None:
+        return []
+
+    from ultralytics.utils.ops import letterbox_span
+
+    height, width = masks.orig_shape
+    top, left, content_height, content_width = letterbox_span(masks.shape[1:], masks.orig_shape)
+    centers = []
+    for (x1, y1, x2, y2), mask in masks.numpy().crops():
+        x, y = max(x1, left), max(y1, top)
+        right = min(x2, left + content_width)
+        bottom = min(y2, top + content_height)
+        if x >= right or y >= bottom:
+            centers.append(None)
+            continue
+        pixels = mask[y - y1:bottom - y1, x - x1:right - x1]
+        moments = cv2.moments(pixels.astype(np.uint8, copy=False), binaryImage=True)
+        area = moments["m00"]
+        if not area:
+            centers.append(None)
+            continue
+        centers.append([
+            round((x - left + moments["m10"] / area + 0.5) * width / content_width, 1),
+            round((y - top + moments["m01"] / area + 0.5) * height / content_height, 1),
+        ])
+    return centers
+
+
 class Runtime:
     def __init__(self, source, checkpoint):
         self.source = source
@@ -259,6 +289,9 @@ class Runtime:
                         result.boxes.cls.tolist(), result.boxes.conf.tolist(), result.boxes.xyxy.tolist()
                     )
                 ]
+                for detection, center in zip(detections, mask_centers(result.masks)):
+                    if center is not None:
+                        detection["mask_center"] = center
                 metadata = {
                     **frame, "inference_ms": round(result.speed["inference"], 1),
                     "processing_ms": round((end - start) * 1000, 1),

@@ -24,6 +24,7 @@ from telemetry import mavlink_receiver, tfluna_receiver
 HERE = Path(__file__).resolve().parent
 CHECKPOINT = HERE.parent / "we-meet cv모델 최종.pt"
 PREVIEWS = {"rgb", "overlay", "left", "right", "depth"}
+OPERATING_MODES = {"DETECTION", "DRY_RUN", "VIDEO_CAPTURE"}
 FAULTS = {"MODE_REJECTED", "MODE_TIMEOUT", "PILOT_OVERRIDE", "TARGET_STALE",
           "RANGE_INVALID", "VIO_NOT_READY", "FC_LINK_LOST"}
 
@@ -59,6 +60,8 @@ class Controller:
         self.capture_floor = monotonic()
 
     def observe(self, index, now):
+        if self.mode != "DRY_RUN":
+            return None
         if self.input_kind == "SYNTHETIC":
             original = fixture(index, now)
             sample = replace(original, x=original.x + CENTER[0], y=original.y + CENTER[1])
@@ -73,7 +76,9 @@ class Controller:
     def advance(self, now):
         frame = self.runtime.preview_for("overlay", now)
         self.track.observe(frame.metadata if frame else None, now)
-        if self.mode == "DRY_RUN" and self.input_kind == "RGB" and self.track.current is None:
+        if self.mode != "DRY_RUN":
+            return
+        if self.input_kind == "RGB" and self.track.current is None:
             alignment = self.mission.alignment
             if alignment.sample is not None:
                 alignment.reset()
@@ -163,9 +168,13 @@ class Controller:
             flight.pop("battery_voltage_v", None)
         range_status = runtime["sensors"].pop("range", {})
         range_valid = bool(range_status.get("valid")) and 0 <= now - range_status["received"] < 0.5
+        output_reason = {
+            "VIDEO_CAPTURE": "VIDEO_CAPTURE_OUTPUT_BLOCKED",
+            "DRY_RUN": "DRY_RUN_OUTPUT_BLOCKED",
+        }.get(mode, "LIVE_OUTPUT_DISABLED")
         reasons = ["LIVE_OUTPUT_DISABLED", "CALIBRATION_NOT_VERIFIED", "PAYLOAD_FIT_UNVERIFIED"]
-        if mode == "DRY_RUN":
-            reasons.append("DRY_RUN_OUTPUT_BLOCKED")
+        if output_reason != "LIVE_OUTPUT_DISABLED":
+            reasons.append(output_reason)
         if not payload["mount_confirmed"]:
             reasons.append("PROFILE_NOT_CONFIRMED")
         if payload["selected_profile"] == QUAD:
@@ -175,6 +184,7 @@ class Controller:
         return {
             "session_id": self.session_id,
             "operating_mode": mode, "dry_run_input": input_kind, "live_available": False,
+            "ai_flight_control": {"enabled": False, "reason": output_reason},
             "runtime": runtime, "simulation": sim, "payload": payload, "target": target,
             "flight": {**flight, "mode": flight.get("mode"), "connected": flight_connected,
                        "heartbeat_age_ms": round(heartbeat_age * 1000) if heartbeat_age is not None else None,
@@ -245,23 +255,24 @@ class Controller:
     def command(self, path, payload):
         with self.lock:
             now = monotonic()
-            self.advance(now)
             if payload.get("session_id") != self.session_id:
                 raise RuntimeError("SESSION_STALE")
             if path == "/api/v1/mode":
                 mode, input_kind = payload.get("mode"), payload.get("input", "SYNTHETIC")
                 if mode == "LIVE":
                     raise RuntimeError("LIVE_OUTPUT_DISABLED")
-                if mode not in ("DETECTION", "DRY_RUN") or input_kind not in ("SYNTHETIC", "RGB"):
+                if not isinstance(mode, str) or mode not in OPERATING_MODES or input_kind not in ("SYNTHETIC", "RGB"):
                     raise ValueError("OPERATING_MODE_INVALID")
                 if (mode, input_kind) != (self.mode, self.input_kind):
-                    self.mission.release(now, "MODE_CHANGED")
+                    reason = "VIDEO_CAPTURE_OUTPUT_BLOCKED" if mode == "VIDEO_CAPTURE" else "MODE_CHANGED"
+                    self.mission.release(now, reason)
                     self.mission.fault = None
                     self.mode, self.input_kind = mode, input_kind
                     self.track.reset()
                     self.capture_floor = now
                     self.runtime.log("OPERATING_MODE_CHANGED", session_id=self.session_id, mode=mode, input=input_kind)
                 return 200, {"mode": self.mode, "input": self.input_kind, "live_available": False}
+            self.advance(now)
             if path in ("/api/v1/calibration/nozzle/preview", "/api/v1/calibration/nozzle/apply",
                         "/api/v1/calibration/nozzle/save"):
                 settings = {key: value for key, value in payload.items() if key != "session_id"}
@@ -281,7 +292,9 @@ class Controller:
                 self.runtime.log("SIMULATION_PROFILE_UPDATED", version=profile["version"])
                 return 200, profile
             if path == "/api/v1/simulation/heartbeat":
-                self.mission.heartbeat(self.uuid(payload.get("client_id")), now)
+                owner = self.uuid(payload.get("client_id"))
+                if self.mode == "DRY_RUN":
+                    self.mission.heartbeat(owner, now)
                 return 200, {"ok": True}
             if path == "/api/v1/simulation/fault":
                 if self.mode != "DRY_RUN":
@@ -300,6 +313,8 @@ class Controller:
             action = path[len(prefix):] if path.startswith(prefix) else ""
             if action not in actions:
                 return 404, {"error": "NOT_FOUND"}
+            if action == "mission/enable" and self.mode == "VIDEO_CAPTURE":
+                raise RuntimeError("VIDEO_CAPTURE_OUTPUT_BLOCKED")
             request_id = self.uuid(payload.get("request_id"))
             client_id = self.uuid(payload.get("client_id"))
             previous = self.operations.get(request_id)
@@ -396,13 +411,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path
         assets = {
-            "/": ("index.html", "text/html"),
-            "/app.js": ("app.js", "application/javascript"),
-            "/style.css": ("style.css", "text/css"),
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+            "/style.css": ("style.css", "text/css; charset=utf-8"),
+            "/ssaksseul-air.webp": ("ssaksseul-air.webp", "image/webp"),
         }
         if path in assets:
             file, mime = assets[path]
-            return self.respond(200, (HERE / "web" / file).read_bytes(), mime + "; charset=utf-8")
+            return self.respond(200, (HERE / "web" / file).read_bytes(), mime)
         if path == "/api/v1/status":
             return self.json(200, self.controller.snapshot())
         if path == "/api/v1/config/alignment":
