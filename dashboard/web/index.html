@@ -22,14 +22,24 @@
 
   <header class="masthead">
     <div class="header-inner">
-      <div class="wordmark">
-        <span class="brand-mark"><svg aria-hidden="true"><use href="#icon-brand"></use></svg></span>
-        <span>WE MEET</span>
+      <h1 class="intro-logo">
+        <img src="/ssaksseul-air.webp" alt="SSAKSSEUL AIR" width="560" height="420">
+      </h1>
+      <div class="header-navigation">
+        <div class="wordmark">
+          <span class="brand-mark"><svg aria-hidden="true"><use href="#icon-brand"></use></svg></span>
+          <span>WE MEET</span>
+        </div>
+        <nav aria-label="대시보드 섹션">
+          <a href="#monitoring">모니터링</a>
+          <a href="#system">시스템 상태</a>
+        </nav>
       </div>
-      <nav aria-label="대시보드 섹션">
-        <a href="#monitoring">모니터링</a>
-        <a href="#system">시스템 상태</a>
-      </nav>
+      <dl class="metric-strip" aria-label="영상 처리 지표">
+        <div><dt>RGB 수신</dt><dd id="capture-fps">—</dd></div>
+        <div><dt>AI 추론</dt><dd id="inference-fps">—</dd></div>
+        <div><dt>추론 지연 p95</dt><dd id="p95">—</dd></div>
+      </dl>
       <div class="header-status">
         <span id="connection" class="badge status-dot" role="status" data-tone="neutral">연결 확인 중</span>
         <span id="ai-status" class="badge status-dot" role="status" data-tone="neutral">AI 확인 중</span>
@@ -38,17 +48,6 @@
   </header>
 
   <main id="monitoring">
-    <div class="page-intro">
-      <h1 class="intro-logo">
-        <img src="/ssaksseul-air.webp" alt="SSAKSSEUL AIR" width="560" height="420">
-      </h1>
-      <dl class="metric-strip" aria-label="영상 처리 지표">
-        <div><dt>RGB 수신</dt><dd id="capture-fps">—</dd></div>
-        <div><dt>AI 추론</dt><dd id="inference-fps">—</dd></div>
-        <div><dt>추론 지연 p95</dt><dd id="p95">—</dd></div>
-      </dl>
-    </div>
-
     <div class="workspace">
       <section class="surface video-panel" aria-labelledby="video-title">
         <div class="panel-head video-head">
