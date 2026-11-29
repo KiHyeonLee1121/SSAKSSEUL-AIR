@@ -396,13 +396,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path
         assets = {
-            "/": ("index.html", "text/html"),
-            "/app.js": ("app.js", "application/javascript"),
-            "/style.css": ("style.css", "text/css"),
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+            "/style.css": ("style.css", "text/css; charset=utf-8"),
+            "/ssaksseul-air.webp": ("ssaksseul-air.webp", "image/webp"),
         }
         if path in assets:
             file, mime = assets[path]
-            return self.respond(200, (HERE / "web" / file).read_bytes(), mime + "; charset=utf-8")
+            return self.respond(200, (HERE / "web" / file).read_bytes(), mime)
         if path == "/api/v1/status":
             return self.json(200, self.controller.snapshot())
         if path == "/api/v1/config/alignment":

@@ -85,8 +85,22 @@ main { padding-block: clamp(1.4rem, 3vw, 2.5rem) 3rem; }
   gap: var(--space-6);
   margin-block-end: var(--space-5);
 }
-h1 { font-size: clamp(1.5rem, 2.6vw, 2.125rem); font-weight: 720; letter-spacing: -.046em; line-height: 1.2; }
-.page-intro p { color: var(--quiet); margin-top: var(--space-2); font-size: .875rem; }
+.intro-logo {
+  position: relative;
+  width: clamp(8rem, 16vw, 12rem);
+  aspect-ratio: 1.9;
+  overflow: hidden;
+  mix-blend-mode: multiply;
+}
+.intro-logo img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  width: 112%;
+  height: auto;
+  transform: translate(-50%, -50%);
+}
 h2 { font-size: 1rem; font-weight: 680; letter-spacing: -.018em; line-height: 1.35; }
 h3 { font-size: .875rem; font-weight: 650; }
 .metric-strip {
