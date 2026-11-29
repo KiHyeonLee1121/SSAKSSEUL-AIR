@@ -39,7 +39,7 @@ const names = {
   CONFIG_SAVE_FAILED: "설정을 파일에 저장할 수 없습니다",
   SIMULATION_PROFILE_LOAD_ERROR: "저장된 모의 설정을 읽을 수 없음",
   SIMULATION_PROFILE_WRITE_ERROR: "모의 설정을 저장할 수 없음",
-  RUNTIME_STARTED: "대시보드 시작", MODEL_READY: "GPU 모델 준비", INPUT_READY: "영상 입력 준비",
+  RUNTIME_STARTED: "대시보드 시작", MODEL_READY: "추론 모델 준비", INPUT_READY: "영상 입력 준비",
   INPUT_UNAVAILABLE: "영상 입력 없음", MODEL_FAULT: "모델 오류",
   INFERENCE_ERROR: "추론 오류", SIMULATION_STATE: "모의 상태 변경",
   SIMULATION_PROFILE_UPDATED: "모의 설정 적용", SIMULATION_FAULT_SET: "시험 상황 변경",
@@ -54,6 +54,9 @@ let profile;
 let configEdited = false;
 let activeView = "rgb";
 let busy = false;
+let detectionPending = false;
+let statusRevision = 0;
+let frameRevision = 0;
 let frameUrl;
 let renderedId;
 let noticeTimer;
@@ -68,18 +71,58 @@ let previewTimer;
 let alignmentConfigVersion;
 const viewport = $("preview").parentElement;
 const quad = "quad_nozzle_linear";
+const tabs = document.querySelector(".tabs");
+const viewButtons = [...tabs.querySelectorAll("[data-view]")];
+const serverName = $("connection").dataset.environment || "Jetson";
+const listKeys = new Map();
+let alignmentKey;
+let videoAimKey;
+const videoColors = {
+  current: "#c8e1e6", draft: "#f1b05f", enter: "#c8e1e6", exit: "#e8bb74",
+  camera: "#d1d5db", shadow: "#000", ready: "#91e1b2", pending: "#ffadac"
+};
+const diagramColors = {
+  current: "#292929", draft: "#865d25", enter: "#666", exit: "#737373",
+  camera: "#737373", shadow: "transparent", ready: "#3e644d", pending: "#9a443d"
+};
 
 function label(value) {
   return names[value] ?? value ?? "—";
 }
 
 function set(id, value) {
-  $(id).textContent = value ?? "—";
+  const node = $(id);
+  const text = String(value ?? "—");
+  if (node.textContent !== text) node.textContent = text;
 }
 
 function badge(id, text, tone) {
   set(id, text);
-  $(id).dataset.tone = tone;
+  const node = $(id);
+  if (node.dataset.tone !== tone) node.dataset.tone = tone;
+}
+
+function updateList(id, entries, createItem) {
+  const key = JSON.stringify(entries);
+  if (listKeys.get(id) === key) return;
+  $(id).replaceChildren(...(entries.length ? entries.map(createItem) : []));
+  listKeys.set(id, key);
+}
+
+function updateDetections(detections) {
+  $("detection-results").hidden = detections == null;
+  if (detections == null) return;
+  set("result-count", detections.length ? detections.length + "개" : "검출된 대상 없음");
+  const entries = detections.map(item => [item.name, (item.confidence * 100).toFixed(1) + "%"]);
+  updateList("objects", entries, ([name, confidence]) => {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    const score = document.createElement("span");
+    title.textContent = name;
+    score.textContent = confidence;
+    item.append(title, score);
+    return item;
+  });
 }
 
 function notify(message) {
@@ -102,26 +145,30 @@ async function request(path, method = "GET", payload) {
 }
 
 function clearFrame(message) {
-  $("preview").hidden = true;
-  $("preview").removeAttribute("src");
-  if (frameUrl) URL.revokeObjectURL(frameUrl);
+  ++frameRevision;
+  if (frameUrl) {
+    $("preview").hidden = true;
+    $("preview").removeAttribute("src");
+    URL.revokeObjectURL(frameUrl);
+  }
   frameUrl = undefined;
   renderedId = undefined;
   frameGeometry = undefined;
   $("video-aim").hidden = true;
   $("empty").hidden = false;
-  set("empty", message);
+  set("empty-message", message);
   set("frame-meta", "—");
-  $("objects").replaceChildren();
+  updateDetections(null);
 }
 
 async function drawFrame(runtime) {
   const view = activeView;
+  const revision = frameRevision;
   const frame = runtime.previews[view];
   if (!frame) {
-    const message = runtime.input_error ||
-      (view === "overlay" && !runtime.detection_enabled ? "AI 탐지가 꺼져 있습니다" :
+    const message = view === "overlay" && !runtime.detection_enabled ? "AI 탐지가 꺼져 있습니다" :
       view === "overlay" && runtime.model_error ? runtime.model_error :
+      runtime.input_error || (runtime.input === "STALE" ? "카메라 프레임 수신이 지연되고 있습니다" :
       runtime.input !== "READY" ? "프레임 수신 대기 중" :
       view === "overlay" ? "추론 결과 대기 중" : "이 입력에는 해당 카메라 스트림이 없습니다");
     clearFrame(message);
@@ -130,14 +177,14 @@ async function drawFrame(runtime) {
 
   if (renderedId !== frame.id) {
     const response = await fetch(`/api/v1/video/${view}?id=${frame.id}`, {signal: AbortSignal.timeout(3000)});
-    if (activeView !== view) return;
+    if (activeView !== view || revision !== frameRevision) return;
     if (!response.ok) {
       clearFrame("최신 프레임 수신 대기 중");
       return;
     }
     const id = Number(response.headers.get("X-Frame-Id"));
     const blob = await response.blob();
-    if (activeView !== view) return;
+    if (activeView !== view || revision !== frameRevision) return;
     if (frameUrl) URL.revokeObjectURL(frameUrl);
     frameUrl = URL.createObjectURL(blob);
     $("preview").src = frameUrl;
@@ -156,17 +203,7 @@ async function drawFrame(runtime) {
     if (view === "depth") fields.push(`유효 픽셀 ${frame.valid_percent}%`, "RGB와 미정렬");
   }
   set("frame-meta", fields.join(" · "));
-  const detections = matched ? frame.detections : null;
-  $("objects").replaceChildren(...(detections || []).map(item => {
-    const element = document.createElement("li");
-    element.textContent = `${item.name} ${(item.confidence * 100).toFixed(1)}%`;
-    return element;
-  }));
-  if (view === "overlay" && detections?.length === 0) {
-    const element = document.createElement("li");
-    element.textContent = "검출된 대상 없음";
-    $("objects").append(element);
-  }
+  updateDetections(matched && view === "overlay" ? frame.detections : null);
 }
 
 function applyProfile(next, version) {
@@ -184,7 +221,7 @@ function contained(width, height, frame) {
   return {left: (width - w) / 2, top: (height - h) / 2, w, h};
 }
 
-function paintAim(context, aim, area, bounds, draft = false) {
+function paintAim(context, aim, area, bounds, colors, draft = false) {
   if (!aim) return;
   const [baseWidth, baseHeight] = aim.image_size;
   const sx = area.w / baseWidth;
@@ -196,8 +233,8 @@ function paintAim(context, aim, area, bounds, draft = false) {
   context.clip();
   context.lineWidth = 2;
   context.font = "bold 13px system-ui";
-  context.shadowColor = "#000";
-  context.shadowBlur = 3;
+  context.shadowColor = colors.shadow;
+  context.shadowBlur = colors.shadow === "transparent" ? 0 : 3;
   const cross = ([x, y], color, caption, size = 8) => {
     context.strokeStyle = context.fillStyle = color;
     context.beginPath();
@@ -212,13 +249,13 @@ function paintAim(context, aim, area, bounds, draft = false) {
   if (!draft) {
     context.lineWidth = 1;
     context.setLineDash([7, 5]);
-    context.strokeStyle = "#e8bb74";
+    context.strokeStyle = colors.exit;
     context.strokeRect(x - bounds.exit_x * sx, y - bounds.exit_y * sy, 2 * bounds.exit_x * sx, 2 * bounds.exit_y * sy);
     context.setLineDash([]);
-    context.strokeStyle = "#75cfe0";
+    context.strokeStyle = colors.enter;
     context.strokeRect(x - bounds.enter_x * sx, y - bounds.enter_y * sy, 2 * bounds.enter_x * sx, 2 * bounds.enter_y * sy);
   }
-  const color = draft ? "#f1b05f" : "#6ad5e9";
+  const color = draft ? colors.draft : colors.current;
   aim.nozzles.forEach((point, i) => cross(pixel(point), color, `N${i + 1}`));
   if (aim.nozzles.length === 4) {
     context.fillStyle = context.strokeStyle = color;
@@ -233,7 +270,7 @@ function paintAim(context, aim, area, bounds, draft = false) {
   }
   if (!draft) {
     const [rx, ry] = pixel(aim.camera_reference);
-    cross([rx, ry], "#b5beca", "", 4);
+    cross([rx, ry], colors.camera, "", 4);
     context.fillText("R", rx + 8, ry + 14);
   }
   context.restore();
@@ -248,24 +285,27 @@ function drawVideoAim() {
   const width = viewport.clientWidth;
   const height = viewport.clientHeight;
   const ratio = window.devicePixelRatio || 1;
+  const showTarget = snapshot.dry_run_input === "RGB" && activeView === "overlay" &&
+    alignment.sample?.frame_id === frameGeometry.id;
+  const key = JSON.stringify([width, height, ratio, frameGeometry.width, frameGeometry.height,
+    alignment.aim, alignment.bounds, proposedAim, showTarget ? [alignment.target_center, alignment.ready] : null]);
+  if (key === videoAimKey) return;
+  videoAimKey = key;
   canvas.width = Math.round(width * ratio);
   canvas.height = Math.round(height * ratio);
   const context = canvas.getContext("2d");
   context.scale(ratio, ratio);
   const area = contained(width, height, frameGeometry);
-  paintAim(context, alignment.aim, area, alignment.bounds);
-  paintAim(context, proposedAim, area, alignment.bounds, true);
-  if (snapshot.dry_run_input === "RGB" && activeView === "overlay" &&
-      alignment.sample?.frame_id === frameGeometry.id) {
-    paintTarget(context, alignment, area);
-  }
+  paintAim(context, alignment.aim, area, alignment.bounds, videoColors);
+  paintAim(context, proposedAim, area, alignment.bounds, videoColors, true);
+  if (showTarget) paintTarget(context, alignment, area, videoColors);
 }
 
-function paintTarget(context, alignment, area) {
+function paintTarget(context, alignment, area, colors) {
   const [width, height] = alignment.aim.image_size;
   const point = ([x, y]) => [area.left + x * area.w / width, area.top + y * area.h / height];
   const [x, y] = point(alignment.target_center);
-  context.strokeStyle = context.fillStyle = alignment.ready ? "#91e1b2" : "#ffadac";
+  context.strokeStyle = context.fillStyle = alignment.ready ? colors.ready : colors.pending;
   context.lineWidth = 2;
   context.beginPath();
   context.moveTo(...point(alignment.aim.active_reference));
@@ -277,16 +317,23 @@ function paintTarget(context, alignment, area) {
 }
 
 function drawAlignment(alignment) {
-  const canvas = $("alignment");
-  const drawing = canvas.getContext("2d");
-  drawing.fillStyle = "#101720";
-  drawing.fillRect(0, 0, canvas.width, canvas.height);
+  const sample = alignment?.sample;
+  const key = JSON.stringify(alignment && [alignment.aim, alignment.bounds, proposedAim,
+    sample ? [alignment.target_center, alignment.ready] : null]);
+  if (key !== alignmentKey) {
+    alignmentKey = key;
+    const canvas = $("alignment");
+    const drawing = canvas.getContext("2d");
+    drawing.fillStyle = "#f7f7f8";
+    drawing.fillRect(0, 0, canvas.width, canvas.height);
+    if (alignment) {
+      const area = {left: 0, top: 0, w: canvas.width, h: canvas.height};
+      paintAim(drawing, alignment.aim, area, alignment.bounds, diagramColors);
+      paintAim(drawing, proposedAim, area, alignment.bounds, diagramColors, true);
+      if (sample) paintTarget(drawing, alignment, area, diagramColors);
+    }
+  }
   if (!alignment) return;
-  const area = {left: 0, top: 0, w: canvas.width, h: canvas.height};
-  paintAim(drawing, alignment.aim, area, alignment.bounds);
-  paintAim(drawing, proposedAim, area, alignment.bounds, true);
-  const sample = alignment.sample;
-  if (sample) paintTarget(drawing, alignment, area);
   set("alignment-info", sample ?
     `${label(alignment.reason)} · X ${sample.x.toFixed(1)} / Y ${sample.y.toFixed(1)} px · 거리 오차 ${sample.distance_error ?? "미확인"} · 표본 ${alignment.sample_count}` +
       (snapshot?.dry_run_input === "RGB" ? ` · 수신→판정 ${alignment.host_to_decision_ms} ms` : "") :
@@ -370,12 +417,38 @@ function comparison() {
   }).catch(() => {});
 }
 
+function renderDetection(runtime) {
+  const available = runtime && !outage;
+  const enabled = available && runtime.detection_enabled;
+  const toggle = $("detect-toggle");
+  const attributes = {
+    "aria-disabled": String(!available || busy),
+    "data-available": String(Boolean(available))
+  };
+  if (available) attributes["aria-checked"] = String(enabled);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (toggle.getAttribute(name) !== value) toggle.setAttribute(name, value);
+  }
+  const control = $("detection-control");
+  const pending = String(detectionPending);
+  if (control.getAttribute("aria-busy") !== pending) control.setAttribute("aria-busy", pending);
+  badge("ai-status", available ? (enabled ? "AI ON" : "AI OFF") : outage ? "AI 확인 불가" : "AI 확인 중",
+    enabled ? (runtime.model_error ? "bad" : "good") : "neutral");
+  badge("detection", available ? (enabled ? "켜짐" : "꺼짐") : outage ? "확인 불가" : "확인 중", "neutral");
+  set("detection-detail", detectionPending ? "서버 응답 대기 중" :
+    !available ? (outage ? "서버 상태를 확인할 수 없습니다" : "서버 상태 확인 중") :
+    !enabled ? "추론 일시 중지 · 카메라 입력 유지" :
+    runtime.model_error ? "추론 오류" : runtime.model === "LOADING" ? "모델 로딩 중" :
+    runtime.previews.overlay ? "추론 결과 수신 중" : "추론 입력 대기 중");
+  set("model-error", available ? runtime.model_error : null);
+  $("model-error").hidden = !available || !runtime.model_error;
+}
+
 function buttons() {
   const {runtime, simulation, operating_mode: mode, flight, payload} = snapshot || {};
   const disabled = !snapshot || outage || busy;
   const simActive = inProgress.has(simulation?.state);
-  $("detect-on").disabled = disabled || runtime.detection_enabled;
-  $("detect-off").disabled = disabled || !runtime.detection_enabled;
+  renderDetection(runtime);
   $("mission-on").disabled = disabled || mode !== "DRY_RUN" || simActive || !runtime.detection_enabled;
   $("mission-off").disabled = disabled || (!simActive && simulation?.state !== "FAULT");
   $("fault").disabled = disabled || mode !== "DRY_RUN";
@@ -422,7 +495,7 @@ function render(next) {
   set("payload-fit", `형태 ${target ? label(target.shape) + (target.valid ? ` · W:H ${target.ratio}` : " · 추정 대기") : "대기"} · 분사 적합성 미검증` +
     (work.followup_candidate ? " · 1노즐 작업 검토 대상" : ""));
   set("payload-reasons", work.reasons.map(label).join(" · "));
-  badge("connection", "Jetson 연결됨", "good");
+  badge("connection", serverName + " 연결됨", "good");
   set("source", runtime.source === "FILE_REPLAY" ? "파일 재생" : "OAK 카메라");
   set("model", runtime.device ? `${label(runtime.model)} · ${runtime.device}` : label(runtime.model));
   set("flight", flight.connected ?
@@ -432,13 +505,9 @@ function render(next) {
     range.meters + " m" : range.error ? "포트 오류" : range.signal != null ? "값 무효 또는 지연" : "미검증"}`);
   $("sensors").title = range.error ?? "";
   $("flight").title = flight.estimator_flags != null ? `FC 추정 상태 플래그 ${flight.estimator_flags}` : (flight.error ?? "");
-  badge("input", label(runtime.input), runtime.input === "READY" ? "good" : runtime.input === "CONNECTING" ? "neutral" : "bad");
-  const detecting = !!runtime.previews.overlay;
-  badge("detection", !runtime.detection_enabled ? "꺼짐" :
-    runtime.model_error ? "오류" : detecting ? "추론 완료" : "입력 대기",
-    !runtime.detection_enabled ? "neutral" : runtime.model_error ? "bad" : detecting ? "good" : "neutral");
-  set("model-error", runtime.model_error);
-  $("model-error").hidden = !runtime.model_error;
+  badge("input", label(runtime.input),
+    runtime.input === "READY" ? "good" : runtime.input === "STALE" ? "warning" :
+    runtime.input === "CONNECTING" ? "neutral" : "bad");
   set("mission", label(simulation.state));
   set("mode", simulation.mode === "SIMULATED_EXTERNAL" ? "외부 제어 (모의)" : "수동 (모의)");
   set("reason", label(simulation.reason));
@@ -452,8 +521,8 @@ function render(next) {
   }
   const measure = (id, value, unit) => set(id, value == null ? "—" : `${value} ${unit}`);
   measure("capture-fps", runtime.capture_fps, "FPS");
-  measure("inference-fps", runtime.inference_fps, "FPS");
-  measure("p95", runtime.p95_ms, "ms");
+  measure("inference-fps", runtime.detection_enabled ? runtime.inference_fps : null, "FPS");
+  measure("p95", runtime.detection_enabled ? runtime.p95_ms : null, "ms");
   const sharpness = runtime.previews.rgb?.sharpness;
   set("quality", sharpness == null ? "RGB 선명도 관측 대기" : `RGB 선명도 지표 ${sharpness} (Laplacian 분산)`);
   const camera = runtime.sensors.camera;
@@ -496,45 +565,52 @@ function render(next) {
         stage("호스트→HTTP", perf.host_to_http_ms)].filter(Boolean)
     ].join(" · ") + " (p50/p95/최대)");
   }
-  $("events").replaceChildren(...runtime.events.slice(-12).reverse().map(event => {
+  const events = runtime.events.slice(-12).reverse().map(event => [
+    label(event.event),
+    event.reason ? label(event.reason) : event.action ?? (
+      event.version ? "버전 " + event.version : event.startup_ms ? "준비 " + (event.startup_ms / 1000).toFixed(1) + "초" : "")
+  ]);
+  updateList("events", events, ([title, detail]) => {
     const item = document.createElement("li");
     const heading = document.createElement("b");
-    heading.textContent = label(event.event);
-    item.append(heading, document.createTextNode(event.reason ? label(event.reason) : event.action ?? (
-      event.version ? `버전 ${event.version}` : event.startup_ms ? `준비 ${(event.startup_ms / 1000).toFixed(1)}초` : "")));
+    heading.textContent = title;
+    item.append(heading, document.createTextNode(detail));
     return item;
-  }));
+  });
   drawAlignment(simulation.alignment);
   buttons();
   return newSession;
 }
 
 async function poll() {
+  const revision = statusRevision;
   try {
     const next = await request("/api/v1/status");
+    if (revision !== statusRevision) return;
     outage = false;
     render(next);
     if (inProgress.has(next.simulation.state)) {
       await request("/api/v1/simulation/heartbeat", "POST", {client_id: clientId, session_id: next.session_id});
     }
+    if (revision !== statusRevision) return;
     try {
       await drawFrame(next.runtime);
       buttons();
     } catch {
-      clearFrame("영상 프레임을 받을 수 없습니다");
+      if (revision === statusRevision) clearFrame("영상 프레임을 받을 수 없습니다");
     }
   } catch {
+    if (revision !== statusRevision) return;
     outage = true;
-    badge("connection", "Jetson 연결 끊김", "bad");
-    badge("detection", "확인 불가", "neutral");
+    badge("connection", serverName + " 연결 끊김", "bad");
     badge("input", "연결 끊김", "bad");
     for (const id of ["model", "source", "flight", "sensors", "mission", "mode", "spray",
                       "capture-fps", "inference-fps", "p95", "quality", "camera", "hardware", "host-metrics", "latency", "payload-fit", "payload-reasons", "calibration-version", "individual"]) set(id, "—");
-    set("reason", "Jetson 상태를 가져올 수 없습니다");
+    set("reason", "서버 상태를 가져올 수 없습니다");
     badge("run-badge", "확인 불가", "neutral");
     set("alignment-info", "—");
     drawAlignment(null);
-    $("events").replaceChildren();
+    updateList("events", []);
     clearFrame("서버 연결 대기 중");
     buttons();
   } finally {
@@ -556,31 +632,61 @@ async function perform(action) {
   }
 }
 
+function sendCommand(action) {
+  return request("/api/v1/" + action, "POST", {
+    client_id: clientId, session_id: snapshot.session_id, request_id: crypto.randomUUID()
+  });
+}
+
 function command(action) {
   return perform(async () => {
-    const result = await request(`/api/v1/${action}`, "POST", {
-      client_id: clientId, session_id: snapshot.session_id, request_id: crypto.randomUUID()
-    });
+    const result = await sendCommand(action);
     if (result.status === "PENDING") notify("모의 임무 요청을 접수했습니다");
-    if (action === "detection/disable" && activeView === "overlay") clearFrame("AI 탐지가 꺼져 있습니다");
   });
 }
 
-for (const [id, action] of Object.entries({
-  "detect-on": "detection/enable", "detect-off": "detection/disable",
-  "mission-on": "mission/enable", "mission-off": "mission/disable"
-})) $(id).addEventListener("click", () => command(action));
-
-for (const button of document.querySelectorAll("[data-view]")) {
-  button.addEventListener("click", () => {
-    activeView = button.dataset.view;
-    for (const item of document.querySelectorAll("[data-view]")) {
-      item.setAttribute("aria-pressed", String(item === button));
+$("detect-toggle").addEventListener("click", () => perform(async () => {
+  const action = snapshot.runtime.detection_enabled ? "disable" : "enable";
+  detectionPending = true;
+  renderDetection(snapshot.runtime);
+  try {
+    await sendCommand("detection/" + action);
+    const next = await request("/api/v1/status");
+    ++statusRevision;
+    outage = false;
+    render(next);
+    if (activeView === "overlay") {
+      clearFrame(next.runtime.detection_enabled ? "추론 결과 대기 중" : "AI 탐지가 꺼져 있습니다");
     }
-    clearFrame("프레임 대기 중");
-    if (snapshot && !outage) drawFrame(snapshot.runtime).catch(() => clearFrame("프레임 대기 중"));
+  } finally {
+    detectionPending = false;
+  }
+}));
+
+for (const [id, action] of Object.entries({"mission-on": "mission/enable", "mission-off": "mission/disable"})) {
+  $(id).addEventListener("click", () => command(action));
+}
+
+function positionTabIndicator() {
+  const selected = tabs.querySelector('[aria-pressed="true"]');
+  tabs.style.setProperty("--active-left", selected.offsetLeft + "px");
+  tabs.style.setProperty("--active-width", selected.offsetWidth + "px");
+}
+
+for (const button of viewButtons) {
+  button.addEventListener("click", () => {
+    if (activeView === button.dataset.view) return;
+    activeView = button.dataset.view;
+    for (const item of viewButtons) item.setAttribute("aria-pressed", String(item === button));
+    positionTabIndicator();
+    clearFrame(outage ? "서버 연결 대기 중" : "프레임 수신 대기 중");
+    const revision = frameRevision;
+    if (snapshot && !outage) drawFrame(snapshot.runtime).catch(() => {
+      if (revision === frameRevision) clearFrame("영상 프레임을 받을 수 없습니다");
+    });
   });
 }
+new ResizeObserver(positionTabIndicator).observe(tabs);
 $("fault").addEventListener("change", () => perform(() =>
   request("/api/v1/simulation/fault", "POST", {fault: $("fault").value || null, session_id: snapshot.session_id})));
 $("profile").addEventListener("input", () => { configEdited = true; });
@@ -669,6 +775,7 @@ viewport.addEventListener("click", event => {
   const y = (event.clientY - rect.top - viewport.clientTop - area.top) / area.h;
   if (x < 0 || x >= 1 || y < 0 || y >= 1) return;
   const aim = snapshot.payload.aim;
+  $("nozzle-panel").open = true;
   $("offset-x").value = Math.round(x * aim.image_size[0] - aim.camera_reference[0]);
   $("offset-y").value = Math.round(y * aim.image_size[1] - aim.camera_reference[1]);
   calibrationEdit();

@@ -8,24 +8,56 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <main>
-    <header class="masthead">
-      <div><span class="brand">WE MEET</span><h1>AI 드론 스테이션</h1></div>
-      <div id="connection" class="badge" role="status" data-tone="neutral">연결 확인 중</div>
-    </header>
+  <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-brand" viewBox="0 0 24 24">
+      <path d="M3 7l3.5 10L12 8l5.5 9L21 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-frame" viewBox="0 0 24 24">
+      <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-video" viewBox="0 0 24 24">
+      <path d="M3 6h13v12H3zM16 10l5-3v10l-5-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
 
-    <section class="overview" aria-label="시스템 상태">
-      <div><span>영상 소스</span><strong id="source">확인 중</strong></div>
-      <div><span>세그멘테이션 모델</span><strong id="model">확인 중</strong></div>
-      <div><span>Pixhawk</span><strong id="flight">확인 중</strong></div>
-      <div><span>VIO / 거리</span><strong id="sensors">확인 중</strong></div>
-    </section>
+  <header class="masthead">
+    <div class="header-inner">
+      <div class="wordmark">
+        <span class="brand-mark"><svg aria-hidden="true"><use href="#icon-brand"></use></svg></span>
+        <span>WE MEET</span>
+      </div>
+      <nav aria-label="대시보드 섹션">
+        <a href="#monitoring">모니터링</a>
+        <a href="#system">시스템 상태</a>
+      </nav>
+      <div class="header-status">
+        <span id="connection" class="badge status-dot" role="status" data-tone="neutral">연결 확인 중</span>
+        <span id="ai-status" class="badge status-dot" role="status" data-tone="neutral">AI 확인 중</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="monitoring">
+    <div class="page-intro">
+      <div>
+        <h1>AI 드론 스테이션</h1>
+        <p>카메라 모니터링 및 오염물 탐지 제어</p>
+      </div>
+      <dl class="metric-strip" aria-label="영상 처리 지표">
+        <div><dt>RGB 수신</dt><dd id="capture-fps">—</dd></div>
+        <div><dt>AI 추론</dt><dd id="inference-fps">—</dd></div>
+        <div><dt>추론 지연 p95</dt><dd id="p95">—</dd></div>
+      </dl>
+    </div>
 
     <div class="workspace">
-      <section class="card video-card" aria-labelledby="video-title">
-        <div class="panel-head">
-          <h2 id="video-title">카메라 및 탐지 영상</h2>
-          <div id="input" class="badge" data-tone="neutral">준비 중</div>
+      <section class="surface video-panel" aria-labelledby="video-title">
+        <div class="panel-head video-head">
+          <div class="video-heading">
+            <h2 id="video-title">영상 모니터링</h2>
+            <span id="source">영상 소스 확인 중</span>
+          </div>
+          <span id="input" class="badge status-dot" data-tone="neutral">준비 중</span>
         </div>
         <div class="tabs" role="group" aria-label="영상 선택">
           <button type="button" data-view="rgb" aria-pressed="true">RGB 원본</button>
@@ -33,34 +65,52 @@
           <button type="button" data-view="left" aria-pressed="false">좌측 흑백</button>
           <button type="button" data-view="right" aria-pressed="false">우측 흑백</button>
           <button type="button" data-view="depth" aria-pressed="false">스테레오 깊이</button>
+          <span class="tab-indicator" aria-hidden="true"></span>
         </div>
         <div class="viewport">
           <img id="preview" hidden alt="선택한 입력 영상">
           <canvas id="video-aim" hidden aria-label="RGB 기준 보정 표시"></canvas>
-          <div id="empty" class="placeholder">프레임 대기 중</div>
+          <div id="empty" class="placeholder">
+            <svg aria-hidden="true"><use href="#icon-video"></use></svg>
+            <span id="empty-message">프레임 수신 대기 중</span>
+          </div>
         </div>
-        <div class="button-row video-actions">
-          <label><input type="checkbox" id="click-calibration" disabled> 영상 클릭으로 오프셋 입력</label>
-          <button type="button" id="video-fullscreen">영상 전체화면</button>
+        <div class="video-footer">
+          <p class="frame-meta" id="frame-meta">—</p>
+          <div class="video-actions">
+            <label class="checkbox"><input type="checkbox" id="click-calibration" disabled> 영상 클릭으로 보정</label>
+            <button class="icon-button" type="button" id="video-fullscreen" aria-label="영상 전체화면">
+              <svg aria-hidden="true"><use href="#icon-frame"></use></svg>
+            </button>
+            <span class="tooltip" role="tooltip">전체화면</span>
+          </div>
         </div>
-        <div class="frame-meta" id="frame-meta">—</div>
-        <ul id="objects" class="objects" aria-label="탐지 결과"></ul>
+        <section id="detection-results" class="detection-results" aria-labelledby="results-title" hidden>
+          <div class="results-head">
+            <h3 id="results-title">탐지 결과</h3>
+            <span id="result-count"></span>
+          </div>
+          <ul id="objects" class="objects" aria-label="탐지된 오염물"></ul>
+        </section>
       </section>
 
-      <aside class="controls">
-        <section class="card" aria-labelledby="detection-title">
+      <aside class="surface controls" aria-label="AI 및 보정 제어">
+        <section class="rail-section" aria-labelledby="detection-title">
           <div class="panel-head">
             <h2 id="detection-title">AI 탐지</h2>
-            <span id="detection" class="badge" data-tone="neutral">확인 중</span>
+            <div class="switch-group" id="detection-control">
+              <span id="detection" class="switch-state" data-tone="neutral">확인 중</span>
+              <button id="detect-toggle" class="switch" type="button" role="switch"
+                      aria-checked="false" aria-disabled="true" aria-label="AI 탐지" aria-describedby="detection-detail">
+                <span class="switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
           </div>
-          <div class="button-row">
-            <button type="button" class="primary" id="detect-on" disabled>탐지 켜기</button>
-            <button type="button" id="detect-off" disabled>탐지 끄기</button>
-          </div>
-          <p class="hint" id="model-error" hidden></p>
+          <p class="hint status-note" id="detection-detail">서버 상태 확인 중</p>
+          <p class="hint error-text" id="model-error" hidden></p>
         </section>
 
-        <section class="card simulation" aria-labelledby="mission-title">
+        <section class="rail-section mission-controls" aria-labelledby="mission-title">
           <div class="panel-head">
             <h2 id="mission-title">AI 임무</h2>
             <span id="run-badge" class="badge" data-tone="neutral">Detection</span>
@@ -86,53 +136,80 @@
             <button type="button" class="primary" id="mission-on" disabled>모의 임무 시작</button>
             <button type="button" id="mission-off" disabled>모의 임무 해제</button>
           </div>
-          <label class="fault-label" for="fault">시험 상황</label>
-          <select id="fault" disabled>
-            <option value="">정상</option>
-            <option value="MODE_REJECTED">모의 FC 모드 거절</option>
-            <option value="MODE_TIMEOUT">모의 FC 응답 시간 초과</option>
-            <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
-            <option value="TARGET_STALE">대상 유실</option>
-            <option value="RANGE_INVALID">거리값 무효</option>
-            <option value="VIO_NOT_READY">VIO 유실</option>
-            <option value="FC_LINK_LOST">FC 링크 끊김</option>
-          </select>
-        </section>
-        <section class="card" aria-labelledby="payload-title">
-          <div class="panel-head">
-            <h2 id="payload-title">노즐 프로필 및 보정</h2>
-          </div>
-          <form id="calibration">
-            <label for="nozzle-profile">수동 장착 프로필</label>
-            <select id="nozzle-profile" disabled>
-              <option value="single_nozzle">1노즐형</option>
-              <option value="quad_nozzle_linear">4노즐형 · 가로 1×4</option>
-            </select>
-            <label class="checkbox"><input id="mount-confirmed" type="checkbox" disabled> 실물 장착 확인</label>
-            <p class="hint">모의 기준 640 × 480 px · 오른쪽 +X · 아래쪽 +Y</p>
-            <div class="form-row"><label for="offset-x">전체 X 오프셋</label><input id="offset-x" type="number" step="any" required disabled></div>
-            <div class="form-row"><label for="offset-y">전체 Y 오프셋</label><input id="offset-y" type="number" step="any" required disabled></div>
-            <div class="form-row" id="spacing-row" hidden><label for="spacing">인접 간격</label><input id="spacing" type="number" step="any" disabled></div>
-            <p class="hint" id="calibration-version">—</p>
-            <p class="hint" id="aim-preview" aria-live="polite" hidden></p>
-            <div class="button-row">
-              <button class="primary" id="apply-nozzle" type="submit" disabled>적용</button>
-              <button id="save-nozzle" type="button" disabled>저장</button>
-              <button id="reset-nozzle" type="button" disabled>초기값 미리보기</button>
-              <button id="cancel-nozzle" type="button" disabled>편집 취소</button>
+          <details class="disclosure fault-options">
+            <summary>시험 상황</summary>
+            <div class="disclosure-body">
+              <label class="sr-only" for="fault">시험 상황</label>
+              <select id="fault" disabled>
+                <option value="">정상</option>
+                <option value="MODE_REJECTED">모의 FC 모드 거절</option>
+                <option value="MODE_TIMEOUT">모의 FC 응답 시간 초과</option>
+                <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
+                <option value="TARGET_STALE">대상 유실</option>
+                <option value="RANGE_INVALID">거리값 무효</option>
+                <option value="VIO_NOT_READY">VIO 유실</option>
+                <option value="FC_LINK_LOST">FC 링크 끊김</option>
+              </select>
             </div>
-          </form>
-          <p class="hint" id="payload-fit">—</p>
-          <p class="hint" id="payload-reasons">—</p>
+          </details>
         </section>
+        <details class="disclosure rail-disclosure" id="nozzle-panel">
+          <summary>노즐 프로필 및 보정</summary>
+          <div class="disclosure-body">
+            <form id="calibration">
+              <label for="nozzle-profile">수동 장착 프로필</label>
+              <select id="nozzle-profile" disabled>
+                <option value="single_nozzle">1노즐형</option>
+                <option value="quad_nozzle_linear">4노즐형 · 가로 1×4</option>
+              </select>
+              <label class="checkbox"><input id="mount-confirmed" type="checkbox" disabled> 실물 장착 확인</label>
+              <p class="hint">모의 기준 640 × 480 px · 오른쪽 +X · 아래쪽 +Y</p>
+              <div class="form-row"><label for="offset-x">전체 X 오프셋</label><input id="offset-x" type="number" step="any" required disabled></div>
+              <div class="form-row"><label for="offset-y">전체 Y 오프셋</label><input id="offset-y" type="number" step="any" required disabled></div>
+              <div class="form-row" id="spacing-row" hidden><label for="spacing">인접 간격</label><input id="spacing" type="number" step="any" disabled></div>
+              <p class="hint" id="calibration-version">—</p>
+              <p class="hint" id="aim-preview" aria-live="polite" hidden></p>
+              <div class="button-row">
+                <button class="primary" id="apply-nozzle" type="submit" disabled>적용</button>
+                <button id="save-nozzle" type="button" disabled>저장</button>
+                <button id="reset-nozzle" type="button" disabled>초기값 미리보기</button>
+                <button id="cancel-nozzle" type="button" disabled>편집 취소</button>
+              </div>
+            </form>
+            <p class="hint" id="payload-fit">—</p>
+            <p class="hint" id="payload-reasons">—</p>
+          </div>
+        </details>
       </aside>
     </div>
 
-    <div class="lower">
-      <section class="card simulation" aria-labelledby="alignment-title">
-        <div class="panel-head">
+    <div class="lower" id="system">
+      <section class="surface system-panel" aria-labelledby="diagnostic-title">
+        <div class="panel-head section-head"><h2 id="diagnostic-title">시스템 상태</h2></div>
+        <dl class="system-facts">
+          <div><dt>세그멘테이션 모델</dt><dd id="model">확인 중</dd></div>
+          <div><dt>Pixhawk</dt><dd id="flight">확인 중</dd></div>
+          <div><dt>VIO / 거리</dt><dd id="sensors">확인 중</dd></div>
+        </dl>
+        <dl class="diagnostics">
+          <div><dt>카메라</dt><dd id="camera">—</dd></div>
+          <div><dt>영상 품질</dt><dd id="quality">—</dd></div>
+          <div><dt>하드웨어</dt><dd id="hardware">—</dd></div>
+          <div><dt>리소스</dt><dd id="host-metrics">—</dd></div>
+          <div><dt>처리 지표</dt><dd id="latency">—</dd></div>
+        </dl>
+        <details class="disclosure log-disclosure" open>
+          <summary>최근 시스템 이벤트</summary>
+          <div class="disclosure-body">
+            <ul class="events" id="events" aria-label="최근 시스템 이벤트"></ul>
+          </div>
+        </details>
+      </section>
+
+      <section class="surface alignment-panel" aria-labelledby="alignment-title">
+        <div class="panel-head section-head">
           <h2 id="alignment-title">정렬 시뮬레이션</h2>
-          <span class="badge" data-tone="sim">SIMULATION</span>
+          <span class="badge" data-tone="sim">모의</span>
         </div>
         <div class="alignment-grid">
           <div>
@@ -156,21 +233,6 @@
             <p class="hint" id="version">—</p>
           </form>
         </div>
-      </section>
-
-      <section class="card" aria-labelledby="diagnostic-title">
-        <div class="panel-head"><h2 id="diagnostic-title">센서 및 처리 로그</h2></div>
-        <div class="metric-strip">
-          <div><span>RGB</span><strong id="capture-fps">—</strong></div>
-          <div><span>추론</span><strong id="inference-fps">—</strong></div>
-          <div><span>추론 p95</span><strong id="p95">—</strong></div>
-        </div>
-        <p id="quality" class="hint">—</p>
-        <p id="camera" class="hint">—</p>
-        <p id="hardware" class="hint">—</p>
-        <p id="host-metrics" class="hint">—</p>
-        <p id="latency" class="hint">—</p>
-        <ul class="events" id="events" aria-label="최근 시스템 이벤트"></ul>
       </section>
     </div>
     <p id="feedback" role="status" class="feedback" hidden></p>
