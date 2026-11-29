@@ -120,6 +120,16 @@ has_aim_line = """(() => {
     return pixel[3] > 185 && pixel[0] > 185 && pixel[1] > 185 && pixel[2] > 185;
 })()"""
 eventually(has_aim_line)
+input_value("operating-mode", "VIDEO_CAPTURE", "change")
+eventually("!busy && snapshot.operating_mode === 'VIDEO_CAPTURE' && !$('capture-notice').hidden")
+assert js("snapshot.ai_flight_control.enabled === false && snapshot.runtime.detection_enabled")
+assert js("$('mission-settings').hidden && snapshot.simulation.state === 'STANDBY'")
+eventually(has_aim_line)
+input_value("operating-mode", "DRY_RUN", "change")
+eventually("!busy && snapshot.operating_mode === 'DRY_RUN' && !$('mission-on').disabled")
+assert js("snapshot.simulation.state === 'STANDBY'")
+js("$('mission-on').click()")
+eventually("snapshot.simulation.alignment.sample && !snapshot.spray.permitted")
 js("document.querySelector('#video-fullscreen').click()")
 eventually("document.fullscreenElement === viewport && !document.querySelector('#video-aim').hidden")
 assert js("snapshot.payload.aim.active_reference.join(',') === '360,320'")
@@ -144,4 +154,4 @@ js("document.querySelector('#detect-toggle').click()")
 eventually("!busy && snapshot.runtime.detection_enabled && document.querySelector('#detect-toggle').ariaChecked === 'true'")
 eventually(has_aim_line, timeout=30)
 assert not issues, issues
-print("Chrome passed Detection/Dry Run, preview/cancel/apply/save, 1×4, RGB overlays, fullscreen, mobile, offline lease expiry/reconnect, Detection OFF/ON")
+print("Chrome passed Detection/Video Capture/Dry Run, preview/cancel/apply/save, 1×4, RGB overlays, fullscreen, mobile, offline lease expiry/reconnect, Detection OFF/ON")

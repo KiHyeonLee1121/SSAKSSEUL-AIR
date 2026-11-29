@@ -116,40 +116,46 @@
           <label class="fault-label" for="operating-mode">운용 모드</label>
           <select id="operating-mode" disabled>
             <option value="DETECTION">Detection</option>
+            <option value="VIDEO_CAPTURE">영상촬영</option>
             <option value="DRY_RUN">Dry Run</option>
             <option value="LIVE" disabled>Live · 차단</option>
           </select>
-          <label class="fault-label" for="dry-run-input">Dry Run 입력</label>
-          <select id="dry-run-input" disabled>
-            <option value="SYNTHETIC">합성 관측</option>
-            <option value="RGB">RGB 탐지 결과</option>
-          </select>
-          <dl class="facts">
-            <dt>상태</dt><dd id="mission">대기</dd>
-            <dt>모의 FC 모드</dt><dd id="mode">—</dd>
-            <dt>분사</dt><dd id="spray">차단</dd>
-          </dl>
-          <p class="hint" id="reason">상태 확인 중</p>
-          <div class="button-row">
-            <button type="button" class="primary" id="mission-on" disabled>모의 임무 시작</button>
-            <button type="button" id="mission-off" disabled>모의 임무 해제</button>
-          </div>
-          <details class="disclosure fault-options">
-            <summary>시험 상황</summary>
-            <div class="disclosure-body">
-              <label class="sr-only" for="fault">시험 상황</label>
-              <select id="fault" disabled>
-                <option value="">정상</option>
-                <option value="MODE_REJECTED">모의 FC 모드 거절</option>
-                <option value="MODE_TIMEOUT">모의 FC 응답 시간 초과</option>
-                <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
-                <option value="TARGET_STALE">대상 유실</option>
-                <option value="RANGE_INVALID">거리값 무효</option>
-                <option value="VIO_NOT_READY">VIO 유실</option>
-                <option value="FC_LINK_LOST">FC 링크 끊김</option>
-              </select>
+          <p id="capture-notice" class="hint status-note" role="status" hidden>
+            <strong>AI 기체제어 OFF</strong> · 탐지 결과는 화면에만 표시됩니다.
+          </p>
+          <div id="mission-settings">
+            <label class="fault-label" for="dry-run-input">Dry Run 입력</label>
+            <select id="dry-run-input" disabled>
+              <option value="SYNTHETIC">합성 관측</option>
+              <option value="RGB">RGB 탐지 결과</option>
+            </select>
+            <dl class="facts">
+              <dt>상태</dt><dd id="mission">대기</dd>
+              <dt>모의 FC 모드</dt><dd id="mode">—</dd>
+              <dt>분사</dt><dd id="spray">차단</dd>
+            </dl>
+            <p class="hint" id="reason">상태 확인 중</p>
+            <div class="button-row">
+              <button type="button" class="primary" id="mission-on" disabled>모의 임무 시작</button>
+              <button type="button" id="mission-off" disabled>모의 임무 해제</button>
             </div>
-          </details>
+            <details class="disclosure fault-options">
+              <summary>시험 상황</summary>
+              <div class="disclosure-body">
+                <label class="sr-only" for="fault">시험 상황</label>
+                <select id="fault" disabled>
+                  <option value="">정상</option>
+                  <option value="MODE_REJECTED">모의 FC 모드 거절</option>
+                  <option value="MODE_TIMEOUT">모의 FC 응답 시간 초과</option>
+                  <option value="PILOT_OVERRIDE">조종자 우선 전환</option>
+                  <option value="TARGET_STALE">대상 유실</option>
+                  <option value="RANGE_INVALID">거리값 무효</option>
+                  <option value="VIO_NOT_READY">VIO 유실</option>
+                  <option value="FC_LINK_LOST">FC 링크 끊김</option>
+                </select>
+              </div>
+            </details>
+          </div>
         </section>
         <details class="disclosure rail-disclosure" id="nozzle-panel">
           <summary>노즐 프로필 및 보정</summary>

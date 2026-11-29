@@ -29,6 +29,7 @@ const names = {
   MODE_TIMEOUT: "모의 FC 응답 시간 초과", MODE_CHANGED: "운용 모드 변경",
   DRY_RUN_REQUIRED: "Dry Run을 선택하세요", FLIGHT_CONFIG_LOCKED: "무장·비행 또는 FC 상태 불명으로 설정 잠김",
   LIVE_OUTPUT_DISABLED: "Live 출력 비활성", DRY_RUN_OUTPUT_BLOCKED: "Dry Run에서 출력 차단",
+  VIDEO_CAPTURE_OUTPUT_BLOCKED: "영상촬영 모드에서 AI 기체제어 차단",
   AIM_OUT_OF_FRAME: "조준점이 유효 영상 범위를 벗어났습니다",
   OFFSET_INVALID: "X/Y 오프셋을 확인하세요", SPACING_INVALID: "인접 간격은 양수여야 합니다",
   CONFIG_STORE_UNAVAILABLE: "저장 경로를 지정해 실행하세요",
@@ -502,7 +503,7 @@ function buttons() {
   const simActive = inProgress.has(simulation?.state);
   renderDetection(runtime);
   $("mission-on").disabled = disabled || mode !== "DRY_RUN" || simActive || !runtime.detection_enabled;
-  $("mission-off").disabled = disabled || (!simActive && simulation?.state !== "FAULT");
+  $("mission-off").disabled = disabled || mode !== "DRY_RUN" || (!simActive && simulation?.state !== "FAULT");
   $("fault").disabled = disabled || mode !== "DRY_RUN";
   $("operating-mode").disabled = disabled;
   $("dry-run-input").disabled = disabled || mode !== "DRY_RUN";
@@ -566,8 +567,11 @@ function render(next) {
     ? "Dry Run을 선택하면 모의 임무를 시작할 수 있습니다."
     : label(simulation.reason));
   set("spray", spray.permitted ? "허용" : "차단");
-  badge("run-badge", next.operating_mode === "DRY_RUN" ? "Dry Run" : "Detection",
-    next.operating_mode === "DRY_RUN" ? "sim" : "neutral");
+  const capturing = next.operating_mode === "VIDEO_CAPTURE";
+  const dryRun = next.operating_mode === "DRY_RUN";
+  $("capture-notice").hidden = !capturing || next.ai_flight_control?.enabled !== false;
+  $("mission-settings").hidden = capturing;
+  badge("run-badge", capturing ? "영상촬영" : dryRun ? "Dry Run" : "Detection", dryRun ? "sim" : "neutral");
   if (!busy) {
     $("fault").value = simulation.fault ?? "";
     $("operating-mode").value = next.operating_mode;
@@ -643,7 +647,7 @@ async function poll() {
     if (revision !== statusRevision) return;
     outage = false;
     render(next);
-    if (inProgress.has(next.simulation.state)) {
+    if (next.operating_mode === "DRY_RUN" && inProgress.has(next.simulation.state)) {
       await request("/api/v1/simulation/heartbeat", "POST", {client_id: clientId, session_id: next.session_id});
     }
     if (revision !== statusRevision) return;
@@ -661,6 +665,7 @@ async function poll() {
     for (const id of ["model", "source", "flight", "sensors", "mission", "mode", "spray",
                       "capture-fps", "inference-fps", "p95", "quality", "camera", "hardware", "host-metrics", "latency", "payload-fit", "payload-reasons", "calibration-version", "individual"]) set(id, "—");
     set("reason", "서버 상태를 가져올 수 없습니다");
+    $("capture-notice").hidden = true;
     badge("run-badge", "확인 불가", "neutral");
     set("alignment-info", "—");
     drawAlignment(null);
@@ -765,9 +770,17 @@ $("profile").addEventListener("submit", event => {
 });
 function setMode() {
   return perform(async () => {
-    await request("/api/v1/mode", "POST", {session_id: snapshot.session_id,
-      mode: $("operating-mode").value, input: $("dry-run-input").value});
-    render(await request("/api/v1/status"));
+    try {
+      await request("/api/v1/mode", "POST", {session_id: snapshot.session_id,
+        mode: $("operating-mode").value, input: $("dry-run-input").value});
+      const next = await request("/api/v1/status");
+      ++statusRevision;
+      render(next);
+      drawVideoAim();
+    } finally {
+      $("operating-mode").value = snapshot.operating_mode;
+      $("dry-run-input").value = snapshot.dry_run_input;
+    }
   });
 }
 $("operating-mode").addEventListener("change", setMode);

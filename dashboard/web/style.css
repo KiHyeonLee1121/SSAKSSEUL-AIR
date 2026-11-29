@@ -364,6 +364,8 @@ button.switch:hover:not([aria-disabled="true"]) { background: none; box-shadow: 
 .facts dd { text-align: right; overflow-wrap: anywhere; font-weight: 600; }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .mission-controls .button-row { margin-block-start: var(--space-3); }
+#capture-notice { margin-block-start: var(--space-3); }
+#capture-notice strong { color: var(--text); }
 #calibration, #profile { display: grid; align-content: start; gap: var(--space-2); }
 #calibration .button-row { margin-block: .25rem; }
 .form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.25rem, .7fr); gap: var(--space-1); align-items: center; }
