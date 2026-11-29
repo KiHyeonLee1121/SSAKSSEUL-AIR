@@ -41,6 +41,19 @@ cdp("Runtime.enable")
 cdp("Network.enable")
 cdp("Emulation.setDeviceMetricsOverride", width=1365, height=900, deviceScaleFactor=1, mobile=False)
 eventually("document.querySelector('#connection').textContent === 'Jetson 연결됨' && !document.querySelector('#video-aim').hidden")
+assert js("document.querySelector('#input').textContent === 'ready'")
+assert js(r"""(() => {
+    const [r, g, b] = getComputedStyle(document.querySelector('#detect-toggle'), '::before')
+        .backgroundColor.match(/\d+/g).map(Number);
+    return g > r && g > b;
+})()""")
+hover_x, hover_y = js("""(() => {
+    const {x, y, width, height} = document.querySelector('[data-view=overlay]').getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+})()""")
+cdp("Input.dispatchMouseEvent", type="mouseMoved", x=hover_x, y=hover_y)
+eventually("getComputedStyle(document.querySelector('[data-view=overlay]')).backgroundColor === 'rgb(233, 233, 235)'")
+cdp("Input.dispatchMouseEvent", type="mouseMoved", x=1, y=1)
 assert js("snapshot.operating_mode === 'DETECTION' && document.querySelector('#mission-on').disabled")
 assert js("snapshot.payload.aim.nozzles.length === 1 && document.querySelector('#spacing-row').hidden")
 assert js("!document.querySelector('#nozzle-panel').open && document.querySelector('#detect-toggle').ariaChecked === 'true'")
@@ -75,6 +88,18 @@ assert js("""const report = snapshot.simulation.alignment;
 assert js("snapshot.simulation.alignment.individual_comparison.length === 4")
 js("document.querySelector('[data-view=overlay]').click()")
 eventually("activeView === 'overlay' && frameGeometry?.mask_count > 0")
+has_aim_line = """(() => {
+    const center = frameGeometry?.detections?.find(detection => detection.mask_center)?.mask_center;
+    if (!center || frameGeometry.id !== renderedId || !document.querySelector('#preview').complete) return false;
+    const {active_reference: [x, y], image_size: [width, height]} = snapshot.payload.aim;
+    const area = contained(viewport.clientWidth, viewport.clientHeight, frameGeometry);
+    const midX = area.left + (center[0] / frameGeometry.width + x / width) * area.w / 2;
+    const midY = area.top + (center[1] / frameGeometry.height + y / height) * area.h / 2;
+    const pixel = document.querySelector('#video-aim').getContext('2d')
+        .getImageData(Math.floor(midX * devicePixelRatio), Math.floor(midY * devicePixelRatio), 1, 1).data;
+    return pixel[3] > 185 && pixel[0] > 185 && pixel[1] > 185 && pixel[2] > 185;
+})()"""
+eventually(has_aim_line)
 js("document.querySelector('#video-fullscreen').click()")
 eventually("document.fullscreenElement === viewport && !document.querySelector('#video-aim').hidden")
 assert js("snapshot.payload.aim.active_reference.join(',') === '360,320'")
@@ -97,6 +122,6 @@ js("document.querySelector('#detect-toggle').click()")
 eventually("!busy && !snapshot.runtime.detection_enabled && document.querySelector('#preview').hidden && document.querySelector('#detect-toggle').ariaChecked === 'false'")
 js("document.querySelector('#detect-toggle').click()")
 eventually("!busy && snapshot.runtime.detection_enabled && document.querySelector('#detect-toggle').ariaChecked === 'true'")
-eventually("frameGeometry?.mask_count > 0", timeout=30)
+eventually(has_aim_line, timeout=30)
 assert not issues, issues
 print("Chrome passed Detection/Dry Run, preview/cancel/apply/save, 1×4, RGB overlays, fullscreen, mobile, offline lease expiry/reconnect, Detection OFF/ON")

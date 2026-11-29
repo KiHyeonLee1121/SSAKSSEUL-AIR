@@ -13,6 +13,8 @@
   --outline: #d5d5d5;
   --hover: #f0f0f0;
   --good: #3e644d;
+  --switch-on: #328152;
+  --switch-on-hover: #25673f;
   --warning: #775c31;
   --error: #9a443d;
   --video: #171717;
@@ -145,12 +147,25 @@ button, select, input[type="number"] {
   background: var(--surface);
   font-size: .875rem;
 }
-button { padding: .42rem .7rem; font-weight: 600; cursor: pointer; transition: background var(--motion), border-color var(--motion), color var(--motion), transform var(--motion); }
-button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--hover); border-color: #bcbcbc; }
-button:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(1px); }
+button {
+  padding: .42rem .7rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--motion), border-color var(--motion), color var(--motion), box-shadow var(--motion), transform var(--motion);
+}
+button:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: #e9e9eb;
+  border-color: #a3a3a3;
+  box-shadow: 0 2px 4px #17171724;
+  transform: translateY(-1px);
+}
+button:active:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: none;
+  transform: translateY(1px);
+}
 button:disabled, select:disabled, input:disabled, button[aria-disabled="true"] { cursor: default; opacity: .52; }
 button.primary { background: var(--text); border-color: var(--text); color: var(--surface); }
-button.primary:hover:not(:disabled) { background: #383838; border-color: #383838; }
+button.primary:hover:not(:disabled) { background: #454545; border-color: #454545; }
 select, input[type="number"] { width: 100%; padding: .35rem .55rem; }
 input[type="checkbox"] { accent-color: var(--text); margin: 0; width: .95rem; height: .95rem; flex: none; }
 .checkbox { display: inline-flex; gap: .45rem; align-items: center; }
@@ -176,8 +191,9 @@ button, label.checkbox, summary { touch-action: manipulation; }
   white-space: nowrap;
 }
 .tabs button[aria-pressed="true"] { color: var(--text); }
+.tabs button:hover:not(:disabled) { color: var(--text); box-shadow: none; transform: none; }
 .tabs button:focus-visible { outline-offset: -3px; }
-.tabs button:active { transform: none; }
+.tabs button:active:not(:disabled) { background: #dcdcdf; transform: none; }
 .tab-indicator {
   position: absolute;
   bottom: 0;
@@ -244,7 +260,7 @@ button.switch {
   border: 0;
   background: none;
 }
-button.switch:hover:not([aria-disabled="true"]) { background: none; }
+button.switch:hover:not([aria-disabled="true"]) { background: none; box-shadow: none; transform: none; }
 .switch::before {
   content: "";
   position: absolute;
@@ -256,9 +272,9 @@ button.switch:hover:not([aria-disabled="true"]) { background: none; }
   transform: translateY(-50%);
   transition: background var(--motion);
 }
-.switch[aria-checked="true"]::before { background: var(--text); }
-.switch[aria-checked="false"]:hover:not([aria-disabled="true"])::before { background: #aaa; }
-.switch[aria-checked="true"]:hover:not([aria-disabled="true"])::before { background: #393939; }
+.switch[aria-checked="true"]::before { background: var(--switch-on); }
+.switch[aria-checked="false"]:hover:not([aria-disabled="true"])::before { background: #9d9d9d; }
+.switch[aria-checked="true"]:hover:not([aria-disabled="true"])::before { background: var(--switch-on-hover); }
 .switch-thumb {
   position: absolute;
   inset-inline-start: var(--track-inset);
@@ -267,8 +283,9 @@ button.switch:hover:not([aria-disabled="true"]) { background: none; }
   height: var(--thumb-size);
   border-radius: 50%;
   background: var(--surface);
-  transition: transform var(--motion);
+  transition: box-shadow var(--motion), transform var(--motion);
 }
+.switch:hover:not([aria-disabled="true"]) .switch-thumb { box-shadow: 0 0 0 2px #17171728; }
 .switch[aria-checked="true"] .switch-thumb {
   transform: translateX(calc(var(--track-width) - var(--thumb-size) - 2 * var(--track-inset)));
 }
@@ -302,6 +319,7 @@ button.switch:hover:not([aria-disabled="true"]) { background: none; }
   font-weight: 650;
   cursor: pointer;
   list-style: none;
+  transition: background var(--motion), color var(--motion);
 }
 .disclosure > summary::-webkit-details-marker { display: none; }
 .disclosure > summary::after {
@@ -315,7 +333,7 @@ button.switch:hover:not([aria-disabled="true"]) { background: none; }
   transition: transform var(--motion);
 }
 .disclosure[open] > summary::after { transform: rotate(225deg) translateY(-1px); }
-.disclosure > summary:hover { color: var(--quiet); }
+.disclosure > summary:hover { background: var(--hover); }
 .rail-disclosure > summary { min-height: 3.25rem; padding-inline: var(--space-4); }
 .rail-disclosure > summary:focus-visible { outline-offset: -3px; }
 .rail-disclosure > .disclosure-body { padding: 0 var(--space-4) var(--space-4); }

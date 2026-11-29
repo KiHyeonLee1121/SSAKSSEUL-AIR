@@ -19,7 +19,7 @@ from camera import build_pipeline
 from mission import Alignment, Mission, Profile, Sample, compare
 from payload import Calibration, DetectionTrack, QUAD, SINGLE, bbox_details
 from replay import compare_recording
-from runtime import Preview, Runtime
+from runtime import Preview, Runtime, mask_centers
 from telemetry import TFLunaDecoder, mavlink_receiver
 
 
@@ -131,6 +131,23 @@ class MissionTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
+    def test_mask_center_weights_pixels_and_excludes_padding(self):
+        from ultralytics.engine.results import Masks
+
+        masks = np.zeros((2, 8, 8), dtype=np.uint8)
+        masks[0, 2, 1] = masks[0, 3, 1] = masks[0, 3, 2] = 1
+        masks[:, 0, 7] = 1
+        self.assertEqual(mask_centers(Masks(masks, (4, 8))), [[1.8, 1.2], None])
+        self.assertEqual(mask_centers(None), [])
+
+    def test_box_local_mask_center_includes_crop_offset(self):
+        from ultralytics.engine.results import Masks
+
+        pixels = np.array([[[1, 1], [1, 0]]], dtype=np.uint8)
+        rois = np.array([[4, 3, 6, 5, 0, 0]])
+        mask = Masks((rois, [pixels], (8, 8)), (4, 8))
+        self.assertEqual(mask_centers(mask), [[4.8, 1.8]])
+
     def test_camera_nodes_build_with_and_without_imu(self):
         sock = depthai.CameraBoardSocket
         pipeline, streams = build_pipeline(depthai, {sock.CAM_A}, None)

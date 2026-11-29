@@ -176,17 +176,35 @@ async function drawFrame(runtime) {
   }
 
   if (renderedId !== frame.id) {
+    const superseded = () => activeView !== view || revision !== frameRevision || renderedId >= frame.id;
     const response = await fetch(`/api/v1/video/${view}?id=${frame.id}`, {signal: AbortSignal.timeout(3000)});
-    if (activeView !== view || revision !== frameRevision) return;
+    if (superseded()) return;
     if (!response.ok) {
       clearFrame("최신 프레임 수신 대기 중");
       return;
     }
     const id = Number(response.headers.get("X-Frame-Id"));
+    if (id !== frame.id) return;
     const blob = await response.blob();
-    if (activeView !== view || revision !== frameRevision) return;
+    if (superseded()) return;
+    const nextUrl = URL.createObjectURL(blob);
+    if (view === "overlay") {
+      const image = new Image();
+      image.src = nextUrl;
+      try {
+        await image.decode();
+      } catch (error) {
+        URL.revokeObjectURL(nextUrl);
+        if (!superseded()) throw error;
+        return;
+      }
+      if (superseded()) {
+        URL.revokeObjectURL(nextUrl);
+        return;
+      }
+    }
     if (frameUrl) URL.revokeObjectURL(frameUrl);
-    frameUrl = URL.createObjectURL(blob);
+    frameUrl = nextUrl;
     $("preview").src = frameUrl;
     $("preview").hidden = false;
     $("empty").hidden = true;
@@ -287,8 +305,10 @@ function drawVideoAim() {
   const ratio = window.devicePixelRatio || 1;
   const showTarget = snapshot.dry_run_input === "RGB" && activeView === "overlay" &&
     alignment.sample?.frame_id === frameGeometry.id;
+  const centers = activeView === "overlay" ?
+    (frameGeometry.detections ?? []).map(detection => detection.mask_center).filter(Boolean) : [];
   const key = JSON.stringify([width, height, ratio, frameGeometry.width, frameGeometry.height,
-    alignment.aim, alignment.bounds, proposedAim, showTarget ? [alignment.target_center, alignment.ready] : null]);
+    alignment.aim, alignment.bounds, proposedAim, centers, showTarget ? [alignment.target_center, alignment.ready] : null]);
   if (key === videoAimKey) return;
   videoAimKey = key;
   canvas.width = Math.round(width * ratio);
@@ -296,21 +316,53 @@ function drawVideoAim() {
   const context = canvas.getContext("2d");
   context.scale(ratio, ratio);
   const area = contained(width, height, frameGeometry);
+  if (centers.length) paintMaskGuides(context, centers, alignment.aim, area, frameGeometry);
   paintAim(context, alignment.aim, area, alignment.bounds, videoColors);
   paintAim(context, proposedAim, area, alignment.bounds, videoColors, true);
-  if (showTarget) paintTarget(context, alignment, area, videoColors);
+  if (showTarget) paintTarget(context, alignment, area, videoColors, !centers.length);
 }
 
-function paintTarget(context, alignment, area, colors) {
+function paintMaskGuides(context, centers, aim, area, frame) {
+  const [aimX, aimY] = aim.active_reference;
+  const [aimWidth, aimHeight] = aim.image_size;
+  const reference = [area.left + aimX * area.w / aimWidth, area.top + aimY * area.h / aimHeight];
+  const points = centers.map(([x, y]) => [area.left + x * area.w / frame.width, area.top + y * area.h / frame.height]);
+  context.save();
+  context.beginPath();
+  context.rect(area.left, area.top, area.w, area.h);
+  context.clip();
+  context.beginPath();
+  for (const point of points) {
+    context.moveTo(...point);
+    context.lineTo(...reference);
+  }
+  context.strokeStyle = "rgba(0, 0, 0, .7)";
+  context.lineWidth = 4;
+  context.stroke();
+  context.strokeStyle = "#fff";
+  context.lineWidth = 1.5;
+  context.stroke();
+  context.fillStyle = "#fff";
+  for (const [x, y] of points) {
+    context.beginPath();
+    context.arc(x, y, 3, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.restore();
+}
+
+function paintTarget(context, alignment, area, colors, drawLine = true) {
   const [width, height] = alignment.aim.image_size;
   const point = ([x, y]) => [area.left + x * area.w / width, area.top + y * area.h / height];
   const [x, y] = point(alignment.target_center);
   context.strokeStyle = context.fillStyle = alignment.ready ? colors.ready : colors.pending;
   context.lineWidth = 2;
-  context.beginPath();
-  context.moveTo(...point(alignment.aim.active_reference));
-  context.lineTo(x, y);
-  context.stroke();
+  if (drawLine) {
+    context.beginPath();
+    context.moveTo(...point(alignment.aim.active_reference));
+    context.lineTo(x, y);
+    context.stroke();
+  }
   context.beginPath();
   context.arc(x, y, 5, 0, Math.PI * 2);
   context.fill();
@@ -505,7 +557,7 @@ function render(next) {
     range.meters + " m" : range.error ? "포트 오류" : range.signal != null ? "값 무효 또는 지연" : "미검증"}`);
   $("sensors").title = range.error ?? "";
   $("flight").title = flight.estimator_flags != null ? `FC 추정 상태 플래그 ${flight.estimator_flags}` : (flight.error ?? "");
-  badge("input", label(runtime.input),
+  badge("input", runtime.input === "READY" ? "ready" : label(runtime.input),
     runtime.input === "READY" ? "good" : runtime.input === "STALE" ? "warning" :
     runtime.input === "CONNECTING" ? "neutral" : "bad");
   set("mission", label(simulation.state));
