@@ -53,6 +53,7 @@ hover_x, hover_y = js("""(() => {
 })()""")
 cdp("Input.dispatchMouseEvent", type="mouseMoved", x=hover_x, y=hover_y)
 eventually("getComputedStyle(document.querySelector('[data-view=overlay]')).backgroundColor === 'rgb(233, 233, 235)'")
+eventually("new DOMMatrix(getComputedStyle(document.querySelector('[data-view=overlay]')).transform).a > 1.04")
 cdp("Input.dispatchMouseEvent", type="mouseMoved", x=1, y=1)
 assert js("snapshot.operating_mode === 'DETECTION' && document.querySelector('#mission-on').disabled")
 assert js("snapshot.payload.aim.nozzles.length === 1 && document.querySelector('#spacing-row').hidden")

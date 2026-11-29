@@ -21,6 +21,8 @@
   --radius: 8px;
   --control-radius: 5px;
   --control-height: 2.375rem;
+  --control-hover-scale: 1.055;
+  --control-press-scale: .97;
   --space-1: .25rem;
   --space-2: .5rem;
   --space-3: .75rem;
@@ -82,9 +84,10 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   font-weight: 550;
   text-decoration: none;
   white-space: nowrap;
-  transition: background var(--motion), color var(--motion);
+  transition: background var(--motion), color var(--motion), transform var(--motion);
 }
-.header-inner a:hover { color: var(--text); background: var(--hover); }
+.header-inner a:hover { color: var(--text); background: var(--hover); transform: scale(var(--control-hover-scale)); }
+.header-inner a:active { transform: scale(var(--control-press-scale)); }
 .header-status { grid-area: status; display: grid; justify-items: end; gap: var(--space-1); }
 .header-status .badge { border-color: var(--line); background: var(--surface); }
 
@@ -176,11 +179,11 @@ button:hover:not(:disabled):not([aria-disabled="true"]) {
   background: #e9e9eb;
   border-color: #a3a3a3;
   box-shadow: 0 2px 4px #17171724;
-  transform: translateY(-1px);
+  transform: translateY(-1px) scale(var(--control-hover-scale));
 }
 button:active:not(:disabled):not([aria-disabled="true"]) {
   box-shadow: none;
-  transform: translateY(1px);
+  transform: translateY(1px) scale(var(--control-press-scale));
 }
 button:disabled, select:disabled, input:disabled, button[aria-disabled="true"] { cursor: default; opacity: .52; }
 button.primary { background: var(--text); border-color: var(--text); color: var(--surface); }
@@ -195,6 +198,7 @@ button, label.checkbox, summary { touch-action: manipulation; }
   display: flex;
   align-items: stretch;
   gap: var(--space-1);
+  padding: .2rem .25rem;
   margin-block-end: var(--space-3);
   border-block-end: 1px solid var(--line);
   overflow-x: auto;
@@ -210,9 +214,9 @@ button, label.checkbox, summary { touch-action: manipulation; }
   white-space: nowrap;
 }
 .tabs button[aria-pressed="true"] { color: var(--text); }
-.tabs button:hover:not(:disabled) { color: var(--text); box-shadow: none; transform: none; }
+.tabs button:hover:not(:disabled) { color: var(--text); box-shadow: none; }
 .tabs button:focus-visible { outline-offset: -3px; }
-.tabs button:active:not(:disabled) { background: #dcdcdf; transform: none; }
+.tabs button:active:not(:disabled) { background: #dcdcdf; }
 .tab-indicator {
   position: absolute;
   bottom: 0;
@@ -279,7 +283,7 @@ button.switch {
   border: 0;
   background: none;
 }
-button.switch:hover:not([aria-disabled="true"]) { background: none; box-shadow: none; transform: none; }
+button.switch:hover:not([aria-disabled="true"]) { background: none; box-shadow: none; }
 .switch::before {
   content: "";
   position: absolute;
